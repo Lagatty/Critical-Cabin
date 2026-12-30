@@ -1,0 +1,6 @@
+{
+  "name": "Cabina Crítica",
+  "description": "Juego WebXR de caos físico de 60 a 90 segundos en una cabina espacial retro-futurista que se desarma pieza por pieza. Compatible con navegador y Meta Quest PWA.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
