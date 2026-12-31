@@ -230,7 +230,12 @@ export class CabinaGameEngine {
   // WebXR state
   private vrSupported = false;
   private vrActive = false;
+  private vrStarting = false;
   private xrSession: XRSession | null = null;
+  private onXRSessionGranted = (): void => {
+    if (this.disposed || this.vrActive || this.vrStarting) return;
+    void this.startVRSession(true);
+  };
   private controllers: ControllerRig[] = [];
   private controllerGeos: THREE.BufferGeometry[] = [];
   private controllerMats: THREE.Material[] = [];
@@ -434,11 +439,23 @@ export class CabinaGameEngine {
   private async checkXRSupport(): Promise<void> {
     if (typeof navigator !== 'undefined' && 'xr' in navigator && navigator.xr) {
       try {
+        navigator.xr.addEventListener('sessiongranted', this.onXRSessionGranted);
+      } catch {
+        // Ignore if sessiongranted event is not supported
+      }
+      try {
         this.vrSupported = await navigator.xr.isSessionSupported('immersive-vr');
       } catch {
         this.vrSupported = false;
       }
       this.emitSnapshot(true);
+
+      // In Meta Quest Horizon OS immersive PWA mode, the headset expects an immediate
+      // immersive-vr session on load (allowed without user gesture). On standard 2D
+      // browsers this silently fails and falls back to the manual "Enter VR" button.
+      if (this.vrSupported && !this.vrActive && !this.disposed) {
+        void this.startVRSession(true);
+      }
     }
   }
 
@@ -705,18 +722,30 @@ export class CabinaGameEngine {
       await this.xrSession.end();
       return;
     }
+    await this.startVRSession(false);
+  }
+
+  private async startVRSession(silent: boolean): Promise<boolean> {
+    if (this.disposed || this.vrActive || this.vrStarting) return false;
     if (!navigator.xr || !this.vrSupported) {
-      this.showAlert(
-        this.language === 'en'
-          ? 'WebXR unavailable in this browser. Open in Meta Quest Browser or play on desktop.'
-          : 'WebXR no disponible en este navegador. Usa Meta Quest Browser o escritorio.',
-      );
-      return;
+      if (!silent) {
+        this.showAlert(
+          this.language === 'en'
+            ? 'WebXR unavailable in this browser. Open in Meta Quest Browser or play on desktop.'
+            : 'WebXR no disponible en este navegador. Usa Meta Quest Browser o escritorio.',
+        );
+      }
+      return false;
     }
+    this.vrStarting = true;
     try {
       const session = await navigator.xr.requestSession('immersive-vr', {
         optionalFeatures: ['local-floor', 'bounded-floor'],
       });
+      if (this.disposed) {
+        void session.end();
+        return false;
+      }
       this.xrSession = session;
       this.vrActive = true;
       session.addEventListener('end', () => {
@@ -742,10 +771,16 @@ export class CabinaGameEngine {
         this.stepAndRender(Math.min(Math.max(rawDt, 0.001), 0.05));
       });
       this.emitSnapshot(true);
+      return true;
     } catch {
-      this.showAlert(
-        this.language === 'en' ? 'Could not start VR session.' : 'No se pudo iniciar la sesión VR.',
-      );
+      if (!silent) {
+        this.showAlert(
+          this.language === 'en' ? 'Could not start VR session.' : 'No se pudo iniciar la sesión VR.',
+        );
+      }
+      return false;
+    } finally {
+      this.vrStarting = false;
     }
   }
 
@@ -2996,6 +3031,14 @@ export class CabinaGameEngine {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.renderer.setAnimationLoop(null);
+
+    if (typeof navigator !== 'undefined' && 'xr' in navigator && navigator.xr) {
+      try {
+        navigator.xr.removeEventListener('sessiongranted', this.onXRSessionGranted);
+      } catch {
+        // Ignore if unsupported
+      }
+    }
 
     if (this.xrSession) {
       void this.xrSession.end();
