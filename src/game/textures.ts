@@ -316,7 +316,10 @@ export function drawBulkheadDisplay(
   integrity: number,
   faultCount: number,
   phase: 'title' | 'playing' | 'paused' | 'ended',
+  lang: 'es' | 'en' = 'es',
+  chaosLabel: string | null = null,
 ): void {
+  const isEn = lang === 'en';
   const w = 512;
   const h = 128;
   ctx.fillStyle = '#151E28';
@@ -332,7 +335,7 @@ export function drawBulkheadDisplay(
   ctx.fillStyle = '#9AA7B4';
   ctx.font = '600 18px "IBM Plex Mono", monospace';
   ctx.textAlign = 'left';
-  ctx.fillText('TURNO', 26, 34);
+  ctx.fillText(isEn ? 'SHIFT' : 'TURNO', 26, 34);
 
   ctx.fillStyle = urgent ? '#F26419' : '#E7E5DF';
   ctx.font = '700 66px "IBM Plex Mono", monospace';
@@ -342,7 +345,7 @@ export function drawBulkheadDisplay(
   // Integrity bar
   ctx.fillStyle = '#9AA7B4';
   ctx.font = '600 18px "IBM Plex Mono", monospace';
-  ctx.fillText(`CASCO ${Math.round(integrity)}%`, 200, 34);
+  ctx.fillText(`${isEn ? 'HULL' : 'CASCO'} ${Math.round(integrity)}%`, 200, 34);
 
   ctx.fillStyle = '#25313E';
   ctx.fillRect(200, 48, 286, 26);
@@ -350,15 +353,22 @@ export function drawBulkheadDisplay(
   ctx.fillStyle = ratio > 0.55 ? '#16A34A' : ratio > 0.25 ? '#EAB308' : '#D63638';
   ctx.fillRect(200, 48, 286 * ratio, 26);
 
-  // Fault indicator text
-  ctx.fillStyle = faultCount > 0 ? '#EAB308' : '#16A34A';
-  ctx.font = '700 22px "Chakra Petch", sans-serif';
-  const statusMsg =
-    phase === 'title'
-      ? 'LISTO PARA DESPEGUE'
+  // Fault / Chaos indicator text
+  ctx.fillStyle = chaosLabel ? '#F26419' : faultCount > 0 ? '#EAB308' : '#16A34A';
+  ctx.font = '700 20px "Chakra Petch", sans-serif';
+  const statusMsg = chaosLabel
+    ? chaosLabel.toUpperCase().slice(0, 22)
+    : phase === 'title'
+      ? isEn
+        ? 'READY FOR LAUNCH'
+        : 'LISTO PARA DESPEGUE'
       : faultCount === 0
-        ? 'SISTEMAS ESTABLES'
-        : `${faultCount} AVERIA${faultCount > 1 ? 'S' : ''} ACTIVA${faultCount > 1 ? 'S' : ''}`;
+        ? isEn
+          ? 'SYSTEMS STABLE'
+          : 'SISTEMAS ESTABLES'
+        : isEn
+          ? `${faultCount} ACTIVE FAULT${faultCount > 1 ? 'S' : ''}`
+          : `${faultCount} AVERIA${faultCount > 1 ? 'S' : ''} ACTIVA${faultCount > 1 ? 'S' : ''}`;
   ctx.fillText(statusMsg, 200, 102);
 
   texture.needsUpdate = true;
@@ -461,6 +471,41 @@ export function createCoffeeStainTexture(maxAniso: number): THREE.CanvasTexture 
     ctx.roundRect(dx - dw / 2, dy, dw, dh, dw / 2);
     ctx.fill();
   }
+
+  return finishColorTexture(c, maxAniso);
+}
+
+export function createFloorMatTexture(maxAniso: number): THREE.CanvasTexture {
+  const size = 512;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  // Subtle VR room-scale cockpit orientation ring
+  ctx.strokeStyle = 'rgba(242, 100, 25, 0.55)';
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.arc(256, 256, 210, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(231, 229, 223, 0.28)';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([18, 14]);
+  ctx.beginPath();
+  ctx.arc(256, 256, 178, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Forward arrow chevron pointing toward console
+  ctx.fillStyle = 'rgba(234, 179, 8, 0.72)';
+  ctx.beginPath();
+  ctx.moveTo(256, 56);
+  ctx.lineTo(286, 102);
+  ctx.lineTo(226, 102);
+  ctx.closePath();
+  ctx.fill();
 
   return finishColorTexture(c, maxAniso);
 }

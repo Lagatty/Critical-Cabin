@@ -5,18 +5,21 @@
 
 import {
   Bot,
-  Box,
   Calendar,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Circle,
+  Clapperboard,
   Copy,
   Download,
   Eye,
-  EyeOff,
   Flame,
   Glasses,
+  Globe,
+  HelpCircle,
   Lock,
   Mic,
   Music,
@@ -24,17 +27,18 @@ import {
   Play,
   RotateCcw,
   Skull,
-  Smartphone,
   Square,
   Sticker,
   Trophy,
   Video,
   Volume2,
   VolumeX,
+  X,
   Zap,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { CoffeeSplashOverlay } from './components/CoffeeSplashOverlay';
+import { CreatorMenu } from './components/CreatorMenu';
 import { GlbLoaderModal } from './components/GlbLoaderModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProgressionModal } from './components/ProgressionModal';
@@ -44,6 +48,7 @@ import { TitleLockup } from './components/TitleLockup';
 import { VoicePanel } from './components/VoicePanel';
 import { ClipRecorder } from './game/clipRecorder';
 import { CabinaGameEngine } from './game/engine';
+import { loadLanguage, MODE_COPY, UI_COPY } from './game/i18n';
 import {
   getDailyChallengeInfo,
   loadProfile,
@@ -60,6 +65,7 @@ import {
   type FaultKind,
   type GameModeKind,
   type GameSnapshot,
+  type Language,
   type PlayerProfile,
   type RankingEntry,
   type ShiftDuration,
@@ -68,8 +74,10 @@ import {
 import { VoiceController } from './game/voice';
 
 const INITIAL_DAILY = getDailyChallengeInfo();
+const INITIAL_LANG: Language = loadLanguage();
 
 const INITIAL_SNAPSHOT: GameSnapshot = {
+  language: INITIAL_LANG,
   phase: 'title',
   gameMode: 'standard',
   dailyCode: INITIAL_DAILY.code,
@@ -90,12 +98,17 @@ const INITIAL_SNAPSHOT: GameSnapshot = {
   muted: false,
   musicEnabled: true,
   holdingItem: null,
+  hoverLabel: null,
+  hoverAction: null,
   focusedStation: null,
   activeFaults: [],
+  offscreenFaults: [],
   activeChaos: null,
   robotQuip: null,
+  scorePopup: null,
   coffeeSplash: 0,
   coffeeSplashesThisRun: 0,
+  tutorialStep: 0,
   alertMessage: null,
   outcome: null,
   rank: null,
@@ -122,12 +135,6 @@ const INITIAL_CLIP: ClipRecorderState = {
   error: null,
 };
 
-const CAMERA_LABELS: Record<GameSnapshot['cameraMode'], string> = {
-  'first-person': '1P',
-  'spectator-cabin': 'Estabilizada',
-  'spectator-orbit': 'Órbita',
-};
-
 function formatClipTime(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
@@ -150,6 +157,7 @@ export default function App() {
   const [contextLost, setContextLost] = useState(false);
 
   const [dockOpen, setDockOpen] = useState(true);
+  const [showCreator, setShowCreator] = useState(false);
   const [showRanking, setShowRanking] = useState(false);
   const [showGlb, setShowGlb] = useState(false);
   const [showVoice, setShowVoice] = useState(false);
@@ -174,7 +182,6 @@ export default function App() {
     });
     engineRef.current = engine;
 
-    // Apply saved 3D cockpit stickers immediately on load
     const initialProfile = loadProfile();
     engine.applyEquippedStickers(initialProfile.equippedStickers);
 
@@ -206,6 +213,23 @@ export default function App() {
       engineRef.current = null;
     };
   }, []);
+
+  const lang = snap.language;
+  const en = lang === 'en';
+  const locale = en ? 'en-US' : 'es-ES';
+  const t = UI_COPY[lang];
+  const modeCopy = MODE_COPY[lang];
+
+  const camLabel =
+    snap.cameraMode === 'first-person'
+      ? t.cam1p
+      : snap.cameraMode === 'spectator-cabin'
+        ? t.camCabin
+        : t.camOrbit;
+
+  const handleToggleLanguage = () => {
+    engineRef.current?.setLanguage(lang === 'es' ? 'en' : 'es');
+  };
 
   const handleSelectMode = (mode: GameModeKind) => {
     if (mode === 'nightmare' && !profile.nightmareUnlocked) {
@@ -250,7 +274,9 @@ export default function App() {
   };
 
   const handleCopyDailyInvite = () => {
-    const text = `CABINA CRÍTICA · Reto Diario ${snap.dailyCode} (75s) — ¡Mismas averías, mismo caos! ¿Puedes superar mi turno?`;
+    const text = en
+      ? `CABINA CRÍTICA · Daily Challenge ${snap.dailyCode} (75s) — Same faults, same chaos! Can you beat my shift?`
+      : `CABINA CRÍTICA · Reto Diario ${snap.dailyCode} (75s) — ¡Mismas averías, mismo caos! ¿Puedes superar mi turno?`;
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text);
     }
@@ -283,20 +309,36 @@ export default function App() {
           ? '#F26419'
           : '#38BDF8';
 
+  const leftOffscreen = snap.offscreenFaults.filter((f) => f.side === 'left');
+  const rightOffscreen = snap.offscreenFaults.filter((f) => f.side === 'right');
+
+  const tutorialText =
+    snap.tutorialStep === 1
+      ? t.tutorialStep1
+      : snap.tutorialStep === 2
+        ? t.tutorialStep2
+        : snap.tutorialStep === 3
+          ? t.tutorialStep3
+          : null;
+
+  const creatorActive =
+    showCreator || clipState.recording || snap.aspect916 || snap.cameraMode !== 'first-person' || Boolean(glbInfo);
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#102338]">
-      {/* Isolated WebGL Canvas Container (never re-rendered by React HUD updates) */}
+      {/* Isolated WebGL Canvas Container */}
       <div ref={canvasMountRef} className="fixed inset-0 w-full h-full z-0" />
 
       {/* Physical Espresso Splash on Visor Overlay */}
       {snap.phase === 'playing' && (
         <CoffeeSplashOverlay
           intensity={snap.coffeeSplash}
+          label={t.cleanVisor}
           onWipe={() => engineRef.current?.wipeCoffee()}
         />
       )}
 
-      {/* 9:16 Vertical Framing Guide for TikTok/Shorts/Reels */}
+      {/* 9:16 Vertical Framing Guide for Clips */}
       {snap.aspect916 && (
         <div className="fixed inset-0 z-10 pointer-events-none flex items-center justify-center">
           <div
@@ -317,22 +359,20 @@ export default function App() {
       {contextLost && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#102338] p-6 text-center">
           <div className="max-w-sm rounded-xl bg-[#1F2A36] border border-white/15 p-6">
-            <h2 className="font-display text-xl font-bold text-[#F4F2EC] mb-2">Contexto 3D pausado</h2>
-            <p className="text-sm text-[#C9CED3] mb-4">
-              El navegador liberó temporalmente los gráficos. Recarga o espera un instante para recuperar la cabina.
-            </p>
+            <h2 className="font-display text-xl font-bold text-[#F4F2EC] mb-2">{t.contextLostTitle}</h2>
+            <p className="text-sm text-[#C9CED3] mb-4">{t.contextLostBody}</p>
             <button
               type="button"
               onClick={() => window.location.reload()}
               className="px-4 py-2 rounded-lg bg-[#F26419] text-white text-sm font-semibold cursor-pointer"
             >
-              Recargar
+              {t.reload}
             </button>
           </div>
         </div>
       )}
 
-      {/* Minimal Restore HUD button when user activates clean Spectator Clip View (V) */}
+      {/* Minimal Restore HUD bar when user activates Clean Spectator View (V) */}
       {snap.hudHidden && (
         <div className="fixed top-4 right-4 z-30 pointer-events-auto flex items-center gap-2">
           <button
@@ -352,7 +392,7 @@ export default function App() {
             ) : (
               <>
                 <Circle className="w-3 h-3 fill-[#D63638] text-[#D63638]" />
-                <span>Grabar</span>
+                <span>{en ? 'Record' : 'Grabar'}</span>
               </>
             )}
           </button>
@@ -362,7 +402,7 @@ export default function App() {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#141C24]/85 border border-white/15 text-xs font-medium text-[#E7E5DF] hover:bg-[#1F2A36] cursor-pointer"
           >
             <Video className="w-3.5 h-3.5" />
-            <span>{CAMERA_LABELS[snap.cameraMode]}</span>
+            <span>{camLabel}</span>
           </button>
           <button
             type="button"
@@ -370,7 +410,7 @@ export default function App() {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#141C24]/85 border border-white/15 text-xs font-medium text-[#E7E5DF] hover:bg-[#1F2A36] cursor-pointer"
           >
             <Eye className="w-3.5 h-3.5" />
-            <span>Mostrar HUD (V)</span>
+            <span>{t.showHud}</span>
           </button>
         </div>
       )}
@@ -380,13 +420,26 @@ export default function App() {
       {/* ================================================================= */}
       {snap.phase === 'title' && !snap.hudHidden && (
         <div className="fixed inset-0 z-20 pointer-events-none flex flex-col items-center justify-between py-8 px-4">
+          {/* Quick ES | EN switcher top-right on Title Screen */}
+          <div className="fixed top-4 right-4 z-30 pointer-events-auto">
+            <button
+              type="button"
+              onClick={handleToggleLanguage}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#141C24]/90 hover:bg-[#1F2A36] border border-white/15 text-xs font-mono-num font-bold text-[#F4F2EC] cursor-pointer"
+              title={en ? 'Switch to Spanish' : 'Cambiar a inglés'}
+            >
+              <Globe className="w-3.5 h-3.5 text-[#38BDF8]" />
+              <span>{lang === 'es' ? 'ES · EN' : 'EN · ES'}</span>
+            </button>
+          </div>
+
           <div className="flex flex-col items-center gap-2.5 mt-2 sm:mt-6 pointer-events-auto">
             <TitleLockup />
             <p
               className="text-sm sm:text-base text-[#E7E5DF] text-center max-w-md"
               style={{ textShadow: '0 2px 10px rgba(0,0,0,0.75)' }}
             >
-              Repara fugas, atrapa fusibles flotantes y sobrevive al caos orbital antes de quedarte sin casco.
+              {t.tagline}
             </p>
             <div
               className="flex flex-wrap items-center justify-center gap-3 text-xs font-mono-num text-[#EAB308]"
@@ -394,20 +447,20 @@ export default function App() {
             >
               {bestForDuration > 0 && (
                 <span>
-                  Récord {snap.durationSec} s · {bestForDuration.toLocaleString('es-ES')} pts
+                  {t.record} {snap.durationSec} s · {bestForDuration.toLocaleString(locale)} pts
                 </span>
               )}
               {profile.dailyStreak > 0 && (
                 <span className="inline-flex items-center gap-1 text-[#F26419]">
                   <Flame className="w-3.5 h-3.5" />
-                  Racha {profile.dailyStreak} d
+                  {t.streak} {profile.dailyStreak} {t.daysShort}
                 </span>
               )}
             </div>
           </div>
 
           <div className="flex flex-col items-center gap-3 mb-20 pointer-events-auto">
-            {/* Game Mode Selector: Normal | Reto Diario | Pesadilla */}
+            {/* Game Mode Selector */}
             <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#141C24]/92 border border-white/15">
               <button
                 type="button"
@@ -418,7 +471,7 @@ export default function App() {
                     : 'text-[#C9CED3] hover:text-white'
                 }`}
               >
-                <span>Normal</span>
+                <span>{modeCopy.standard.name}</span>
               </button>
               <button
                 type="button"
@@ -430,7 +483,7 @@ export default function App() {
                 }`}
               >
                 <Calendar className="w-3.5 h-3.5" />
-                <span>Reto Diario</span>
+                <span>{modeCopy.daily.name}</span>
               </button>
               <button
                 type="button"
@@ -444,8 +497,10 @@ export default function App() {
                 }`}
                 title={
                   profile.nightmareUnlocked
-                    ? 'Modo Pesadilla (×1.5 puntos)'
-                    : 'Completa 2 turnos o supera 1,500 pts para desbloquear'
+                    ? en
+                      ? 'Nightmare Mode (×1.5 score)'
+                      : 'Modo Pesadilla (×1.5 puntos)'
+                    : t.nightmareLockedHint
                 }
               >
                 {profile.nightmareUnlocked ? (
@@ -453,28 +508,28 @@ export default function App() {
                 ) : (
                   <Lock className="w-3.5 h-3.5" />
                 )}
-                <span>Pesadilla</span>
+                <span>{modeCopy.nightmare.name}</span>
               </button>
             </div>
 
             {nightmareHint && (
               <div className="text-xs text-[#fca5a5] bg-[#141C24]/95 border border-[#D63638]/40 rounded-lg px-3 py-1">
-                Desbloquea Modo Pesadilla completando 2 turnos o superando 1,500 pts.
+                {t.nightmareLockedHint}
               </div>
             )}
 
-            {/* Shift duration selector (or Daily Challenge deterministic banner) */}
+            {/* Shift duration selector or Daily Challenge banner */}
             {snap.gameMode === 'daily' ? (
               <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-lg bg-[#141C24]/92 border border-[#2B6CB0]/60 text-xs">
                 <span className="font-mono-num font-bold text-[#7dd3fc]">{snap.dailyCode}</span>
-                <span className="text-[#C9CED3]">· 75 s · Secuencia mundial hoy</span>
+                <span className="text-[#C9CED3]">· {t.dailyMeta}</span>
                 <button
                   type="button"
                   onClick={handleCopyDailyInvite}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#2B6CB0] hover:bg-[#1e5a96] text-white font-semibold cursor-pointer"
                 >
                   {copiedCode ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                  <span>{copiedCode ? 'Copiado' : 'Retar'}</span>
+                  <span>{copiedCode ? t.copied : t.challengeBtn}</span>
                 </button>
               </div>
             ) : (
@@ -511,13 +566,7 @@ export default function App() {
                 }`}
               >
                 <Play className="w-5 h-5 fill-current" />
-                <span>
-                  {snap.gameMode === 'daily'
-                    ? 'Jugar Reto Diario'
-                    : snap.gameMode === 'nightmare'
-                      ? 'Entrar a Pesadilla'
-                      : 'Jugar'}
-                </span>
+                <span>{modeCopy[snap.gameMode].cta}</span>
               </button>
 
               <button
@@ -530,7 +579,7 @@ export default function App() {
                 }`}
               >
                 <Glasses className="w-5 h-5" />
-                <span>{snap.vrActive ? 'Salir VR' : 'Entrar en VR'}</span>
+                <span>{snap.vrActive ? t.exitVr : t.enterVr}</span>
               </button>
             </div>
 
@@ -538,7 +587,7 @@ export default function App() {
               className="text-xs text-[#D6DBE0] text-center max-w-xl"
               style={{ textShadow: '0 2px 8px rgba(0,0,0,0.9)' }}
             >
-              Arrastra para mirar · 1–4 Estaciones · Click y mantén · F Limpiar café · C Cámara · Esc Pausa
+              {t.controlsHint}
             </div>
           </div>
         </div>
@@ -559,12 +608,16 @@ export default function App() {
                     {snap.gameMode === 'daily'
                       ? snap.dailyCode
                       : snap.gameMode === 'nightmare'
-                        ? 'Pesadilla'
-                        : 'Turno'}
+                        ? modeCopy.nightmare.name
+                        : t.shift}
                   </div>
                   <div
                     className={`font-mono-num text-2xl sm:text-3xl font-bold leading-none ${
-                      snap.timeLeft <= 15 ? 'text-[#F26419]' : 'text-[#F4F2EC]'
+                      snap.timeLeft <= 10
+                        ? 'text-[#D63638]'
+                        : snap.timeLeft <= 15
+                          ? 'text-[#F26419]'
+                          : 'text-[#F4F2EC]'
                     }`}
                   >
                     {Math.max(0, Math.ceil(snap.timeLeft))}s
@@ -573,7 +626,7 @@ export default function App() {
                 <div className="w-px h-8 bg-white/15" />
                 <div className="min-w-[96px] sm:min-w-[120px]">
                   <div className="flex items-center justify-between text-[10px] text-[#C9CED3] mb-1">
-                    <span>Casco</span>
+                    <span>{t.hull}</span>
                     <span className="font-mono-num font-semibold text-white">
                       {Math.round(snap.integrity)}%
                     </span>
@@ -588,7 +641,7 @@ export default function App() {
                     />
                   </div>
                   <div className="text-[10px] text-[#9AA7B4] mt-1 font-mono-num">
-                    Presión {Math.round(snap.pressure)}%
+                    {t.pressure} {Math.round(snap.pressure)}%
                   </div>
                 </div>
               </div>
@@ -632,9 +685,9 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <div className="rounded-xl bg-[#141C24]/90 border border-white/15 px-3.5 py-2 flex items-center gap-3">
                   <div className="text-right">
-                    <div className="text-[10px] text-[#9AA7B4]">Puntos</div>
+                    <div className="text-[10px] text-[#9AA7B4]">{t.score}</div>
                     <div className="font-mono-num text-xl sm:text-2xl font-bold leading-none text-[#F4F2EC]">
-                      {snap.score.toLocaleString('es-ES')}
+                      {snap.score.toLocaleString(locale)}
                     </div>
                   </div>
                   {snap.combo > 1 && (
@@ -648,7 +701,7 @@ export default function App() {
                   type="button"
                   onClick={handleTogglePause}
                   className="pointer-events-auto p-3 rounded-xl bg-[#141C24]/90 hover:bg-[#1F2A36] border border-white/15 text-[#E7E5DF] cursor-pointer"
-                  aria-label="Pausar juego"
+                  aria-label={en ? 'Pause game' : 'Pausar juego'}
                 >
                   <Pause className="w-4 h-4" />
                 </button>
@@ -686,6 +739,24 @@ export default function App() {
               </div>
             )}
 
+            {/* Guided 3-Step First-Shift Tutorial Strip */}
+            {tutorialText && snap.phase === 'playing' && (
+              <div className="flex justify-center">
+                <div className="pointer-events-auto flex items-center gap-2.5 rounded-lg bg-[#141C24]/94 border border-[#38BDF8]/55 px-3.5 py-1.5 text-xs text-[#E7E5DF] shadow-lg max-w-xl">
+                  <HelpCircle className="w-4 h-4 text-[#38BDF8] shrink-0" />
+                  <span className="font-medium leading-snug">{tutorialText}</span>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.dismissTutorial()}
+                    className="inline-flex items-center gap-1 ml-1 px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-[#C9CED3] hover:text-white shrink-0 cursor-pointer"
+                  >
+                    <span>{t.tutorialSkip}</span>
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Mobile compact fault buttons */}
             {snap.activeFaults.length > 0 && (
               <div className="md:hidden flex flex-wrap justify-center gap-1.5 pointer-events-auto">
@@ -706,8 +777,86 @@ export default function App() {
             )}
           </div>
 
-          {/* Lower Perimeter: Sarcastic Boya-Bot speech strip + transient action feedback */}
+          {/* Left / Right Off-Screen Fault Edge Pointers (clickable quick-turn) */}
+          {snap.phase === 'playing' && leftOffscreen.length > 0 && (
+            <div className="fixed left-3 top-1/2 -translate-y-1/2 flex flex-col gap-2 pointer-events-auto">
+              {leftOffscreen.map((f) => {
+                const meta = FAULT_META[f.id];
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => handleFocusStation(f.id)}
+                    className="inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1.5 rounded-lg bg-[#141C24]/92 border-l-4 border border-white/15 text-xs font-display font-bold text-[#F4F2EC] hover:bg-[#1F2A36] shadow-lg cursor-pointer"
+                    style={{ borderLeftColor: meta.color }}
+                    title={t.offscreenLeft}
+                  >
+                    <ChevronLeft className="w-4 h-4 shrink-0" style={{ color: meta.color }} />
+                    <span>
+                      {meta.key}. {f.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {snap.phase === 'playing' && rightOffscreen.length > 0 && (
+            <div className="fixed right-3 top-1/2 -translate-y-1/2 flex flex-col gap-2 pointer-events-auto">
+              {rightOffscreen.map((f) => {
+                const meta = FAULT_META[f.id];
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => handleFocusStation(f.id)}
+                    className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-lg bg-[#141C24]/92 border-r-4 border border-white/15 text-xs font-display font-bold text-[#F4F2EC] hover:bg-[#1F2A36] shadow-lg cursor-pointer"
+                    style={{ borderRightColor: meta.color }}
+                    title={t.offscreenRight}
+                  >
+                    <span>
+                      {meta.key}. {f.label}
+                    </span>
+                    <ChevronRight className="w-4 h-4 shrink-0" style={{ color: meta.color }} />
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Floating Score Popup on Repair Complete */}
+          {snap.scorePopup && snap.phase === 'playing' && (
+            <div
+              key={snap.scorePopup.id}
+              className="fixed top-[28%] left-1/2 -translate-x-1/2 pointer-events-none flex flex-col items-center"
+            >
+              <div
+                className="font-mono-num text-2xl sm:text-3xl font-bold tracking-tight"
+                style={{
+                  color: snap.scorePopup.accent,
+                  textShadow: '0 3px 12px rgba(0,0,0,0.9)',
+                }}
+              >
+                +{snap.scorePopup.points.toLocaleString(locale)}
+              </div>
+              <div
+                className="text-xs font-display font-bold text-[#F4F2EC] px-2.5 py-0.5 rounded bg-[#141C24]/90 border border-white/15 mt-0.5"
+              >
+                {snap.scorePopup.label}
+              </div>
+            </div>
+          )}
+
+          {/* Lower Perimeter: Hover Hint, Boya-Bot speech strip & transient action feedback */}
           <div className="flex flex-col items-center mb-16 gap-1.5">
+            {snap.hoverLabel && !snap.holdingItem && snap.phase === 'playing' && (
+              <div className="inline-flex items-center gap-2 rounded-lg bg-[#141C24]/92 border border-[#EAB308]/55 px-3 py-1 text-xs shadow-lg">
+                <span className="font-display font-bold text-[#F4F2EC]">{snap.hoverLabel}</span>
+                {snap.hoverAction && (
+                  <span className="text-[#EAB308] font-medium">· {snap.hoverAction}</span>
+                )}
+              </div>
+            )}
             {snap.robotQuip && (
               <div
                 key={snap.robotQuip.id}
@@ -722,7 +871,7 @@ export default function App() {
             )}
             {snap.holdingItem && (
               <div className="text-xs font-medium text-[#EAB308] bg-[#141C24]/90 border border-[#EAB308]/40 rounded-lg px-3 py-1">
-                Sosteniendo: {snap.holdingItem}
+                {t.holding}: {snap.holdingItem}
               </div>
             )}
             {snap.alertMessage && (
@@ -740,10 +889,10 @@ export default function App() {
       {snap.phase === 'paused' && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4">
           <div className="w-full max-w-sm rounded-xl bg-[#1F2A36] border border-white/15 p-6 text-center text-[#E7E5DF] shadow-2xl">
-            <h2 className="font-display text-2xl font-bold mb-1">Turno en pausa</h2>
+            <h2 className="font-display text-2xl font-bold mb-1">{t.pauseTitle}</h2>
             <p className="text-xs text-[#9AA7B4] font-mono-num mb-5">
-              Restan {Math.max(0, Math.ceil(snap.timeLeft))} s · Casco {Math.round(snap.integrity)}% ·{' '}
-              {snap.score.toLocaleString('es-ES')} pts
+              {t.remaining} {Math.max(0, Math.ceil(snap.timeLeft))} s · {t.hull}{' '}
+              {Math.round(snap.integrity)}% · {snap.score.toLocaleString(locale)} pts
             </p>
             <div className="flex flex-col gap-2.5">
               <button
@@ -751,21 +900,21 @@ export default function App() {
                 onClick={handleTogglePause}
                 className="w-full py-2.5 rounded-lg bg-[#F26419] hover:bg-[#ea580c] text-white text-sm font-semibold cursor-pointer"
               >
-                Reanudar
+                {t.resume}
               </button>
               <button
                 type="button"
                 onClick={handleStart}
                 className="w-full py-2.5 rounded-lg bg-[#2D3A47] hover:bg-[#3A4A5A] text-[#E7E5DF] text-sm font-semibold cursor-pointer"
               >
-                Reiniciar turno
+                {t.restart}
               </button>
               <button
                 type="button"
                 onClick={() => engineRef.current?.returnToTitle()}
                 className="w-full py-2 rounded-lg text-[#C9CED3] hover:text-white text-xs font-medium cursor-pointer"
               >
-                Volver al inicio
+                {t.backToTitle}
               </button>
             </div>
           </div>
@@ -784,7 +933,7 @@ export default function App() {
                 className="w-20 h-20 rounded-xl bg-[#141C24] border-2 flex flex-col items-center justify-center shrink-0"
                 style={{ borderColor: snap.rank?.accentColor ?? '#F26419' }}
               >
-                <span className="text-[9px] font-mono-num text-[#9AA7B4]">RANGO</span>
+                <span className="text-[9px] font-mono-num text-[#9AA7B4]">{t.rankLabel}</span>
                 <span
                   className="font-display text-4xl font-bold leading-none"
                   style={{ color: snap.rank?.accentColor ?? '#F26419' }}
@@ -799,25 +948,25 @@ export default function App() {
                     snap.outcome === 'victory' ? 'text-[#4ade80]' : 'text-[#fca5a5]'
                   }`}
                 >
-                  {snap.outcome === 'victory' ? 'Turno completado' : 'Integridad perdida'}
+                  {snap.outcome === 'victory' ? t.victoryLabel : t.collapseLabel}
                   {snap.gameMode === 'daily'
                     ? ` · ${snap.dailyCode}`
                     : snap.gameMode === 'nightmare'
-                      ? ' · Pesadilla'
+                      ? ` · ${modeCopy.nightmare.name}`
                       : ''}
                 </div>
                 <h2 className="font-display text-3xl font-bold text-[#F4F2EC] leading-tight">
-                  {snap.score.toLocaleString('es-ES')} pts
+                  {snap.score.toLocaleString(locale)} pts
                 </h2>
                 <div
                   className="text-sm font-display font-bold"
                   style={{ color: snap.rank?.accentColor ?? '#EAB308' }}
                 >
-                  {snap.rank?.title ?? 'Técnico Orbital'}
+                  {snap.rank?.title ?? (en ? 'Orbital Technician' : 'Técnico Orbital')}
                 </div>
                 {snap.isNewRecord && (
                   <div className="text-xs font-semibold text-[#EAB308] mt-0.5">
-                    Nuevo récord local en {snap.durationSec} s
+                    {t.newRecordIn} {snap.durationSec} s
                   </div>
                 )}
               </div>
@@ -837,7 +986,7 @@ export default function App() {
             {snap.newlyUnlocked.length > 0 && (
               <div className="rounded-lg bg-[#16A34A]/15 border border-[#4ADE80]/40 px-3.5 py-2.5 mb-4">
                 <div className="text-[11px] font-display font-bold text-[#4ADE80] mb-1">
-                  ¡DESBLOQUEADO!
+                  {t.unlockedBanner}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {snap.newlyUnlocked.map((item) => (
@@ -855,23 +1004,23 @@ export default function App() {
             {/* Metrics Grid */}
             <div className="grid grid-cols-4 gap-2 mb-5 text-center rounded-lg bg-[#141C24] border border-white/10 p-3">
               <div>
-                <div className="text-[10px] text-[#9AA7B4]">Rep.</div>
+                <div className="text-[10px] text-[#9AA7B4]">{t.repairsShort}</div>
                 <div className="font-mono-num text-lg font-bold text-white">{snap.repairs}</div>
               </div>
               <div>
-                <div className="text-[10px] text-[#9AA7B4]">Combo</div>
+                <div className="text-[10px] text-[#9AA7B4]">{t.comboLabel}</div>
                 <div className="font-mono-num text-lg font-bold text-[#EAB308]">
                   x{snap.maxCombo || 1}
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-[#9AA7B4]">Casco</div>
+                <div className="text-[10px] text-[#9AA7B4]">{t.hull}</div>
                 <div className="font-mono-num text-lg font-bold text-white">
                   {Math.round(snap.integrity)}%
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-[#9AA7B4]">Café</div>
+                <div className="text-[10px] text-[#9AA7B4]">{t.coffeeLabel}</div>
                 <div className="font-mono-num text-lg font-bold text-[#D97706]">
                   {snap.coffeeSplashesThisRun}
                 </div>
@@ -886,7 +1035,7 @@ export default function App() {
                 className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#2B6CB0] hover:bg-[#1e5a96] text-white text-xs sm:text-sm font-semibold cursor-pointer"
               >
                 <Download className="w-4 h-4" />
-                <span>Tarjeta PNG</span>
+                <span>{t.downloadPng}</span>
               </button>
               <button
                 type="button"
@@ -894,7 +1043,7 @@ export default function App() {
                 className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#2D3A47] hover:bg-[#3A4A5A] text-[#F4F2EC] text-xs sm:text-sm font-semibold cursor-pointer"
               >
                 {copiedShare ? <Check className="w-4 h-4 text-[#4ADE80]" /> : <Copy className="w-4 h-4" />}
-                <span>{copiedShare ? '¡Reto copiado!' : 'Copiar reto'}</span>
+                <span>{copiedShare ? t.copiedChallenge : t.copyChallenge}</span>
               </button>
             </div>
 
@@ -906,7 +1055,7 @@ export default function App() {
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#F26419] hover:bg-[#ea580c] text-white text-sm font-semibold cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
-                <span>Jugar de nuevo</span>
+                <span>{t.playAgain}</span>
               </button>
               <button
                 type="button"
@@ -914,14 +1063,14 @@ export default function App() {
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#141C24] hover:bg-[#2D3A47] border border-white/15 text-[#E7E5DF] text-sm font-semibold cursor-pointer"
               >
                 <Trophy className="w-4 h-4 text-[#EAB308]" />
-                <span>Ranking</span>
+                <span>{t.ranking}</span>
               </button>
               <button
                 type="button"
                 onClick={() => engineRef.current?.returnToTitle()}
                 className="px-3 py-2.5 rounded-lg text-[#C9CED3] hover:text-white text-xs font-medium cursor-pointer"
               >
-                Inicio
+                {t.home}
               </button>
             </div>
           </div>
@@ -929,16 +1078,34 @@ export default function App() {
       )}
 
       {/* ================================================================= */}
-      {/* COLLAPSIBLE BOTTOM CONTROL DOCK (Zero side-panel occlusion)       */}
+      {/* COLLAPSIBLE BOTTOM CONTROL DOCK (Clean, Creator tools in submenu) */}
       {/* ================================================================= */}
       {!snap.hudHidden && (
         <div
           className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-2 pointer-events-none"
-          style={{ maxWidth: 'min(1040px, 96vw)' }}
+          style={{ maxWidth: 'min(920px, 96vw)' }}
         >
+          {/* Floating Creator Tools Submenu right above dock */}
+          {showCreator && dockOpen && (
+            <CreatorMenu
+              lang={lang}
+              cameraMode={snap.cameraMode}
+              aspect916={snap.aspect916}
+              clipState={clipState}
+              glbInfo={glbInfo}
+              onToggleRecord={handleToggleRecord}
+              onCycleCamera={() => engineRef.current?.cycleCameraMode()}
+              onToggleAspect916={() => engineRef.current?.setAspect916(!snap.aspect916)}
+              onHideHud={() => engineRef.current?.setHudHidden(true)}
+              onOpenGlb={() => setShowGlb(true)}
+              onClose={() => setShowCreator(false)}
+            />
+          )}
+
           {/* Floating Voice Panel right above dock when opened */}
           {showVoice && dockOpen && (
             <VoicePanel
+              lang={lang}
               state={voiceState}
               onToggleMic={() => void voiceRef.current?.toggle()}
               onToggleNoiseReaction={(enabled) => voiceRef.current?.setNoiseReaction(enabled)}
@@ -960,10 +1127,10 @@ export default function App() {
             className="pointer-events-auto inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#141C24]/90 border border-white/15 text-[11px] font-medium text-[#C9CED3] hover:text-white transition-colors cursor-pointer"
           >
             {dockOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
-            <span>{dockOpen ? 'Ocultar controles' : 'Controles'}</span>
+            <span>{dockOpen ? t.hideControls : t.controls}</span>
           </button>
 
-          {/* Main dock strip */}
+          {/* Clean Main Dock Strip */}
           <div
             className={`pointer-events-auto flex items-center gap-1.5 overflow-x-auto rounded-xl bg-[#141C24]/92 border border-white/15 px-2.5 py-2 shadow-2xl transition-transform duration-200 ${
               dockOpen ? 'translate-y-0 opacity-100' : 'translate-y-24 opacity-0 pointer-events-none'
@@ -978,88 +1145,46 @@ export default function App() {
                   ? 'bg-[#2B6CB0] text-white'
                   : 'bg-[#1F2A36] hover:bg-[#2D3A47] text-[#E7E5DF]'
               }`}
-              title={snap.vrSupported ? 'Iniciar sesión WebXR VR' : 'WebXR no disponible en este navegador'}
+              title={
+                snap.vrSupported
+                  ? en
+                    ? 'Start WebXR VR session'
+                    : 'Iniciar sesión WebXR VR'
+                  : en
+                    ? 'WebXR unavailable in this browser'
+                    : 'WebXR no disponible en este navegador'
+              }
             >
               <Glasses className="w-3.5 h-3.5" />
-              <span>{snap.vrActive ? 'Salir VR' : 'VR'}</span>
+              <span>{snap.vrActive ? t.exitVr : 'VR'}</span>
             </button>
-
-            <button
-              type="button"
-              onClick={handleToggleRecord}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                clipState.recording
-                  ? 'bg-[#D63638] text-white'
-                  : 'bg-[#1F2A36] hover:bg-[#2D3A47] text-[#E7E5DF]'
-              }`}
-              title="Grabar clip de video WebM con audio del juego"
-            >
-              {clipState.recording ? (
-                <>
-                  <Square className="w-3 h-3 fill-current" />
-                  <span className="font-mono-num">{formatClipTime(clipState.elapsedSec)}</span>
-                </>
-              ) : (
-                <>
-                  <Circle className="w-3 h-3 fill-[#D63638] text-[#D63638]" />
-                  <span>Clip</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => engineRef.current?.cycleCameraMode()}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                snap.cameraMode !== 'first-person'
-                  ? 'bg-[#2B6CB0] text-white'
-                  : 'bg-[#1F2A36] hover:bg-[#2D3A47] text-[#E7E5DF]'
-              }`}
-              title="Cambiar ángulo de cámara espectador (C)"
-            >
-              <Video className="w-3.5 h-3.5" />
-              <span>{CAMERA_LABELS[snap.cameraMode]}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => engineRef.current?.setAspect916(!snap.aspect916)}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                snap.aspect916
-                  ? 'bg-[#EAB308] text-[#102338]'
-                  : 'bg-[#1F2A36] hover:bg-[#2D3A47] text-[#E7E5DF]'
-              }`}
-              title="Guía de encuadre vertical 9:16 para clips"
-            >
-              <Smartphone className="w-3.5 h-3.5" />
-              <span>9:16</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => engineRef.current?.setHudHidden(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium bg-[#1F2A36] hover:bg-[#2D3A47] text-[#E7E5DF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="Ocultar HUD para grabar clips limpios (V)"
-            >
-              <EyeOff className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Limpio</span>
-            </button>
-
-            <div className="w-px h-6 bg-white/15 shrink-0 mx-0.5" />
 
             <button
               type="button"
               onClick={() => setShowProgression(true)}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#1F2A36] hover:bg-[#2D3A47] text-[#E7E5DF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="Stickers 3D, títulos y progreso"
+              title={en ? '3D Stickers, titles & progression' : 'Stickers 3D, títulos y progreso'}
             >
               <Sticker className="w-3.5 h-3.5 text-[#F26419]" />
-              <span>Taller</span>
+              <span>{t.workshop}</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setShowVoice((v) => !v)}
+              onClick={() => setShowRanking(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#1F2A36] hover:bg-[#2D3A47] text-[#E7E5DF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title={en ? 'Local leaderboard' : 'Ranking local'}
+            >
+              <Trophy className="w-3.5 h-3.5 text-[#EAB308]" />
+              <span>{t.ranking}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowVoice((v) => !v);
+                setShowCreator(false);
+              }}
               className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 voiceState.enabled
                   ? 'bg-[#D63638] text-white'
@@ -1067,33 +1192,44 @@ export default function App() {
                     ? 'bg-[#F26419] text-white'
                     : 'bg-[#1F2A36] hover:bg-[#2D3A47] text-[#E7E5DF]'
               }`}
-              title="Comandos de voz y detector de ruido"
+              title={en ? 'Voice commands & noise detector' : 'Comandos de voz y detector de ruido'}
             >
               <Mic className="w-3.5 h-3.5" />
-              <span>Voz</span>
+              <span>{t.voice}</span>
             </button>
 
+            <div className="w-px h-6 bg-white/15 shrink-0 mx-0.5" />
+
+            {/* Secondary Creator Submenu Trigger */}
             <button
               type="button"
-              onClick={() => setShowGlb(true)}
+              onClick={() => {
+                setShowCreator((v) => !v);
+                setShowVoice(false);
+              }}
               className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                glbInfo ? 'bg-[#16A34A] text-white' : 'bg-[#1F2A36] hover:bg-[#2D3A47] text-[#E7E5DF]'
+                creatorActive
+                  ? 'bg-[#2B6CB0] text-white'
+                  : 'bg-[#1F2A36] hover:bg-[#2D3A47] text-[#E7E5DF]'
               }`}
-              title="Cargar modelo 3D .glb propio"
+              title={t.creatorTitle}
             >
-              <Box className="w-3.5 h-3.5" />
-              <span>GLB</span>
+              <Clapperboard className="w-3.5 h-3.5" />
+              <span>{t.creator}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setShowRanking(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#1F2A36] hover:bg-[#2D3A47] text-[#E7E5DF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="Ranking local"
-            >
-              <Trophy className="w-3.5 h-3.5 text-[#EAB308]" />
-              <span>Ranking</span>
-            </button>
+            {/* Active Recording Stop Pill — only shown while recording */}
+            {clipState.recording && (
+              <button
+                type="button"
+                onClick={handleToggleRecord}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-mono-num font-bold bg-[#D63638] hover:bg-[#b91c1c] text-white whitespace-nowrap shrink-0 cursor-pointer"
+                title={t.stopClip}
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>REC {formatClipTime(clipState.elapsedSec)}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1103,8 +1239,24 @@ export default function App() {
                   ? 'bg-[#1F2A36] hover:bg-[#2D3A47] text-[#E7E5DF]'
                   : 'bg-[#141C24] text-[#7B8A98]'
               }`}
-              title={snap.musicEnabled ? 'Desactivar música adaptativa' : 'Activar música adaptativa'}
-              aria-label={snap.musicEnabled ? 'Desactivar música' : 'Activar música'}
+              title={
+                snap.musicEnabled
+                  ? en
+                    ? 'Disable adaptive music'
+                    : 'Desactivar música adaptativa'
+                  : en
+                    ? 'Enable adaptive music'
+                    : 'Activar música adaptativa'
+              }
+              aria-label={
+                snap.musicEnabled
+                  ? en
+                    ? 'Disable music'
+                    : 'Desactivar música'
+                  : en
+                    ? 'Enable music'
+                    : 'Activar música'
+              }
             >
               <Music className="w-3.5 h-3.5" />
             </button>
@@ -1113,14 +1265,32 @@ export default function App() {
               type="button"
               onClick={() => engineRef.current?.toggleMute()}
               className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium bg-[#1F2A36] hover:bg-[#2D3A47] text-[#E7E5DF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="Silenciar audio (M)"
-              aria-label={snap.muted ? 'Activar audio' : 'Silenciar audio'}
+              title={en ? 'Mute audio (M)' : 'Silenciar audio (M)'}
+              aria-label={
+                snap.muted
+                  ? en
+                    ? 'Unmute audio'
+                    : 'Activar audio'
+                  : en
+                    ? 'Mute audio'
+                    : 'Silenciar audio'
+              }
             >
               {snap.muted ? (
                 <VolumeX className="w-3.5 h-3.5 text-[#fca5a5]" />
               ) : (
                 <Volume2 className="w-3.5 h-3.5" />
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleLanguage}
+              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-xs font-mono-num font-bold bg-[#1F2A36] hover:bg-[#2D3A47] text-[#E7E5DF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title={en ? 'Switch language (ES / EN)' : 'Cambiar idioma (ES / EN)'}
+            >
+              <Globe className="w-3.5 h-3.5 text-[#38BDF8]" />
+              <span>{lang.toUpperCase()}</span>
             </button>
 
             <PWAInstallButton />
@@ -1131,15 +1301,18 @@ export default function App() {
       {/* Modals */}
       {showProgression && (
         <ProgressionModal
+          lang={lang}
           profile={profile}
           onToggleSticker={handleToggleSticker}
           onSelectTitle={handleSelectTitle}
+          onReplayTutorial={() => engineRef.current?.replayTutorial()}
           onClose={() => setShowProgression(false)}
         />
       )}
 
       {showRanking && (
         <RankingModal
+          lang={lang}
           entries={rankings}
           highlightId={snap.lastRunId}
           onClose={() => setShowRanking(false)}
@@ -1149,6 +1322,7 @@ export default function App() {
 
       {showGlb && (
         <GlbLoaderModal
+          lang={lang}
           info={glbInfo}
           error={glbError}
           onSelectFile={(file) => engineRef.current?.loadCustomGlbFile(file)}

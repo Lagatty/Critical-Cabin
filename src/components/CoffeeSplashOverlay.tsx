@@ -2,10 +2,11 @@ import { Sparkles } from 'lucide-react';
 
 interface CoffeeSplashOverlayProps {
   intensity: number;
+  label: string;
   onWipe: () => void;
 }
 
-export function CoffeeSplashOverlay({ intensity, onWipe }: CoffeeSplashOverlayProps) {
+export function CoffeeSplashOverlay({ intensity, label, onWipe }: CoffeeSplashOverlayProps) {
   if (intensity <= 0.03) return null;
 
   const opacity = Math.min(0.92, intensity * 0.94);
@@ -66,7 +67,7 @@ export function CoffeeSplashOverlay({ intensity, onWipe }: CoffeeSplashOverlayPr
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#141C24]/95 hover:bg-[#1F2A36] border-2 border-[#EAB308] text-[#F4F2EC] text-xs sm:text-sm font-display font-bold shadow-2xl cursor-pointer transition-transform active:scale-95"
           >
             <Sparkles className="w-4 h-4 text-[#EAB308]" />
-            <span>Limpiar visor (F)</span>
+            <span>{label}</span>
           </button>
         </div>
       )}

@@ -1,36 +1,58 @@
-import { Award, Check, Flame, Lock, Sticker, X } from 'lucide-react';
+import { Award, Check, Flame, HelpCircle, Lock, Sticker, X } from 'lucide-react';
 import { EMPLOYEE_TITLES, STICKER_CATALOG } from '../game/progression';
-import type { PlayerProfile } from '../game/types';
+import type { Language, PlayerProfile } from '../game/types';
 
 interface ProgressionModalProps {
+  lang: Language;
   profile: PlayerProfile;
   onToggleSticker: (stickerId: string) => void;
   onSelectTitle: (titleId: string) => void;
+  onReplayTutorial: () => void;
   onClose: () => void;
 }
 
 export function ProgressionModal({
+  lang,
   profile,
   onToggleSticker,
   onSelectTitle,
+  onReplayTutorial,
   onClose,
 }: ProgressionModalProps) {
+  const en = lang === 'en';
+  const locale = en ? 'en-US' : 'es-ES';
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
       <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl bg-[#1F2A36] border border-white/15 p-5 sm:p-6 text-[#E7E5DF] shadow-2xl">
         <div className="flex items-center justify-between gap-4 mb-4">
           <div className="flex items-center gap-2.5">
             <Sticker className="w-5 h-5 text-[#F26419]" />
-            <h2 className="font-display text-xl font-bold">Taller y Progreso</h2>
+            <h2 className="font-display text-xl font-bold">
+              {en ? 'Workshop & Progression' : 'Taller y Progreso'}
+            </h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-lg text-[#C9CED3] hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-            aria-label="Cerrar taller"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onReplayTutorial();
+                onClose();
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#141C24] hover:bg-[#2D3A47] border border-white/10 text-xs font-medium text-[#C9CED3] hover:text-white cursor-pointer"
+            >
+              <HelpCircle className="w-3.5 h-3.5 text-[#38BDF8]" />
+              <span>{en ? 'Replay Guide' : 'Repetir guía'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-lg text-[#C9CED3] hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+              aria-label={en ? 'Close workshop' : 'Cerrar taller'}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Career Telemetry Strip */}
@@ -38,28 +60,28 @@ export function ProgressionModal({
           <div className="rounded-lg bg-[#141C24] border border-white/10 p-3">
             <div className="text-[11px] text-[#9AA7B4] flex items-center gap-1">
               <Flame className="w-3.5 h-3.5 text-[#F26419]" />
-              <span>Racha diaria</span>
+              <span>{en ? 'Daily streak' : 'Racha diaria'}</span>
             </div>
             <div className="font-mono-num text-xl font-bold text-[#F4F2EC] mt-0.5">
               {profile.dailyStreak} d
             </div>
           </div>
           <div className="rounded-lg bg-[#141C24] border border-white/10 p-3">
-            <div className="text-[11px] text-[#9AA7B4]">Turnos</div>
+            <div className="text-[11px] text-[#9AA7B4]">{en ? 'Shifts' : 'Turnos'}</div>
             <div className="font-mono-num text-xl font-bold text-[#F4F2EC] mt-0.5">
               {profile.totalRuns}
             </div>
           </div>
           <div className="rounded-lg bg-[#141C24] border border-white/10 p-3">
-            <div className="text-[11px] text-[#9AA7B4]">Reparaciones</div>
+            <div className="text-[11px] text-[#9AA7B4]">{en ? 'Repairs' : 'Reparaciones'}</div>
             <div className="font-mono-num text-xl font-bold text-[#4ADE80] mt-0.5">
               {profile.totalRepairs}
             </div>
           </div>
           <div className="rounded-lg bg-[#141C24] border border-white/10 p-3">
-            <div className="text-[11px] text-[#9AA7B4]">Mejor puntaje</div>
+            <div className="text-[11px] text-[#9AA7B4]">{en ? 'Best score' : 'Mejor puntaje'}</div>
             <div className="font-mono-num text-xl font-bold text-[#EAB308] mt-0.5">
-              {profile.bestScore.toLocaleString('es-ES')}
+              {profile.bestScore.toLocaleString(locale)}
             </div>
           </div>
         </div>
@@ -73,12 +95,16 @@ export function ProgressionModal({
               ) : (
                 <Lock className="w-4 h-4 text-[#9AA7B4]" />
               )}
-              <span>Modo Pesadilla (×1.5 puntos)</span>
+              <span>{en ? 'Nightmare Mode (×1.5 score)' : 'Modo Pesadilla (×1.5 puntos)'}</span>
             </div>
             <p className="text-xs text-[#9AA7B4] mt-0.5">
               {profile.nightmareUnlocked
-                ? 'Desbloqueado. Selecciónalo desde la pantalla de inicio.'
-                : 'Desbloqueo: completa 2 turnos o supera 1,500 puntos en un turno.'}
+                ? en
+                  ? 'Unlocked. Select it from the start screen.'
+                  : 'Desbloqueado. Selecciónalo desde la pantalla de inicio.'
+                : en
+                  ? 'Unlock: complete 2 shifts or score 1,500+ points in a shift.'
+                  : 'Desbloqueo: completa 2 turnos o supera 1,500 puntos en un turno.'}
             </p>
           </div>
           <span
@@ -88,7 +114,11 @@ export function ProgressionModal({
                 : 'bg-white/5 text-[#9AA7B4]'
             }`}
           >
-            {profile.nightmareUnlocked ? 'ACTIVO' : `${Math.min(profile.totalRuns, 2)}/2`}
+            {profile.nightmareUnlocked
+              ? en
+                ? 'READY'
+                : 'ACTIVO'
+              : `${Math.min(profile.totalRuns, 2)}/2`}
           </span>
         </div>
 
@@ -96,14 +126,16 @@ export function ProgressionModal({
         <div className="mb-5">
           <div className="flex items-center justify-between mb-2">
             <h3 className="font-display text-sm font-bold text-[#F4F2EC]">
-              Stickers 3D en la cabina
+              {en ? '3D Cockpit Stickers' : 'Stickers 3D en la cabina'}
             </h3>
             <span className="text-xs font-mono-num text-[#9AA7B4]">
-              {profile.equippedStickers.length}/4 equipados
+              {profile.equippedStickers.length}/4 {en ? 'equipped' : 'equipados'}
             </span>
           </div>
           <p className="text-xs text-[#9AA7B4] mb-3">
-            Los stickers equipados se pegan directamente en el marco del ventanal y la consola 3D.
+            {en
+              ? 'Equipped decals stick directly onto your 3D cockpit viewport frame and console.'
+              : 'Los stickers equipados se pegan directamente en el marco del ventanal y la consola 3D.'}
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -135,15 +167,17 @@ export function ProgressionModal({
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-[#F4F2EC] truncate">{st.name}</span>
+                      <span className="text-xs font-semibold text-[#F4F2EC] truncate">
+                        {en ? st.nameEn : st.name}
+                      </span>
                       {equipped && (
                         <span className="text-[10px] font-mono-num font-bold text-[#F26419]">
-                          EN CABINA
+                          {en ? 'EQUIPPED' : 'EN CABINA'}
                         </span>
                       )}
                     </div>
                     <div className="text-[11px] text-[#9AA7B4] mt-0.5 leading-snug">
-                      {st.requirementText}
+                      {en ? st.requirementTextEn : st.requirementText}
                     </div>
                   </div>
                 </button>
@@ -157,7 +191,7 @@ export function ProgressionModal({
           <div className="flex items-center gap-2 mb-2">
             <Award className="w-4 h-4 text-[#EAB308]" />
             <h3 className="font-display text-sm font-bold text-[#F4F2EC]">
-              Cargo para tu Tarjeta de Empleado
+              {en ? 'Employee Report Card Title' : 'Cargo para tu Tarjeta de Empleado'}
             </h3>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -179,8 +213,12 @@ export function ProgressionModal({
                   }`}
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-[#F4F2EC] truncate">{t.label}</div>
-                    <div className="text-[11px] text-[#9AA7B4] truncate">{t.unlockHint}</div>
+                    <div className="text-xs font-semibold text-[#F4F2EC] truncate">
+                      {en ? t.labelEn : t.label}
+                    </div>
+                    <div className="text-[11px] text-[#9AA7B4] truncate">
+                      {en ? t.unlockHintEn : t.unlockHint}
+                    </div>
                   </div>
                   {selected ? (
                     <Check className="w-4 h-4 text-[#38BDF8] shrink-0" />

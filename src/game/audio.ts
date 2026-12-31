@@ -515,6 +515,44 @@ export class SoundEngine {
       g.connect(this.masterGain);
       osc.start(now);
       osc.stop(now + 0.48);
+    } else if (kind === 'blackout') {
+      // Classic turbine power-down drop
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(420, now);
+      osc.frequency.exponentialRampToValueAtTime(44, now + 0.65);
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(1200, now);
+      lp.frequency.exponentialRampToValueAtTime(140, now + 0.65);
+      g.gain.setValueAtTime(0.28, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.72);
+    } else if (kind === 'reverse-g') {
+      // Anti-gravity upward resonant flip
+      const osc1 = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc1.type = 'triangle';
+      osc2.type = 'sine';
+      osc1.frequency.setValueAtTime(160, now);
+      osc1.frequency.exponentialRampToValueAtTime(760, now + 0.36);
+      osc2.frequency.setValueAtTime(240, now);
+      osc2.frequency.exponentialRampToValueAtTime(1140, now + 0.36);
+      g.gain.setValueAtTime(0.22, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+      osc1.connect(g);
+      osc2.connect(g);
+      g.connect(this.masterGain);
+      osc1.start(now);
+      osc2.start(now);
+      osc1.stop(now + 0.44);
+      osc2.stop(now + 0.44);
     } else if (kind === 'meteor') {
       [0, 0.18].forEach((offset) => {
         if (!this.ctx || !this.masterGain) return;
@@ -547,6 +585,55 @@ export class SoundEngine {
         osc.stop(t + 0.24);
       });
     }
+  }
+
+  public playCountdownTick(finalThree: boolean): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(finalThree ? 980 : 660, now);
+    g.gain.setValueAtTime(finalThree ? 0.16 : 0.09, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.095);
+  }
+
+  public playWrenchBonk(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    [520, 795, 1180].forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = idx === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.92, now + 0.26);
+      g.gain.setValueAtTime(0.22 / (idx + 1), now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.3);
+    });
+  }
+
+  public playHoverTick(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(840, now);
+    g.gain.setValueAtTime(0.035, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.025);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.03);
   }
 
   public playMeteorImpact(): void {

@@ -4,6 +4,7 @@ import {
   createClipboardTexture,
   createCoffeeStainTexture,
   createFloorGrateTexture,
+  createFloorMatTexture,
   createGaugeDialTexture,
   createHazardStripeTexture,
   createPanelTexture,
@@ -56,6 +57,9 @@ export interface CabinAssembly {
   customGlbMount: THREE.Group;
   defaultBuoy: THREE.Group;
   alarmLights: THREE.PointLight[];
+  lightStripMat: THREE.MeshStandardMaterial;
+  hullLedMat: THREE.MeshStandardMaterial;
+  stationArrows: Record<FaultKind, THREE.Mesh>;
   stickerSlots: THREE.Mesh[];
   coffeeGlassStain: THREE.Mesh;
   meteorStreaks: THREE.Mesh[];
@@ -267,6 +271,25 @@ export function buildCabin(maxAniso: number): CabinAssembly {
   floor.receiveShadow = true;
   root.add(floor);
 
+  // VR Room-Scale Cockpit Center Orientation Mat
+  const floorMatTex = trackT(createFloorMatTexture(maxAniso));
+  const vrFloorMat = new THREE.Mesh(
+    trackG(new THREE.PlaneGeometry(1.18, 1.18)),
+    trackM(
+      new THREE.MeshBasicMaterial({
+        map: floorMatTex,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      }),
+    ),
+  );
+  vrFloorMat.rotation.x = -Math.PI / 2;
+  vrFloorMat.position.set(0, 0.005, 0.15);
+  root.add(vrFloorMat);
+
   // Ceiling with overhead light bars
   const ceiling = new THREE.Mesh(trackG(new THREE.BoxGeometry(5.2, 0.16, 4.4)), matIvory);
   ceiling.position.set(0, 2.86, -0.35);
@@ -439,6 +462,22 @@ export function buildCabin(maxAniso: number): CabinAssembly {
   if (keys.instanceColor) keys.instanceColor.needsUpdate = true;
   keys.computeBoundingSphere();
   root.add(keys);
+
+  // Diegetic Hull Integrity LED Bar along center console front edge
+  const hullLedMat = trackM(
+    new THREE.MeshStandardMaterial({
+      color: 0x16a34a,
+      emissive: 0x16a34a,
+      emissiveIntensity: 1.4,
+      roughness: 0.25,
+    }),
+  );
+  const ledGeo = trackG(new THREE.BoxGeometry(0.11, 0.022, 0.026));
+  for (let i = 0; i < 5; i++) {
+    const led = new THREE.Mesh(ledGeo, hullLedMat);
+    led.position.set(-0.34 + i * 0.17, 1.015, -1.16);
+    root.add(led);
+  }
 
   // Overhead Diegetic Bulkhead Timer Display
   const display = createBulkheadDisplayCanvas();
@@ -948,6 +987,34 @@ export function buildCabin(maxAniso: number): CabinAssembly {
     return mesh;
   });
 
+  // =========================================================================
+  // DIEGETIC 3D STATION DIRECTIONAL WARNING CHEVRONS (Visible in VR & Desktop)
+  // =========================================================================
+  const arrowGeo = trackG(new THREE.ConeGeometry(0.085, 0.19, 4));
+  arrowGeo.rotateX(Math.PI); // Point downward toward station
+  const makeStationArrow = (hex: number, pos: THREE.Vector3) => {
+    const mat = trackM(
+      new THREE.MeshStandardMaterial({
+        color: hex,
+        emissive: hex,
+        emissiveIntensity: 1.8,
+        roughness: 0.2,
+      }),
+    );
+    const mesh = new THREE.Mesh(arrowGeo, mat);
+    mesh.position.copy(pos);
+    mesh.userData.baseY = pos.y;
+    mesh.visible = false;
+    root.add(mesh);
+    return mesh;
+  };
+  const stationArrows: Record<FaultKind, THREE.Mesh> = {
+    leak: makeStationArrow(0xeab308, new THREE.Vector3(-1.76, 2.24, -1.64)),
+    fuse: makeStationArrow(0x38bdf8, new THREE.Vector3(-1.42, 1.84, -0.9)),
+    valve: makeStationArrow(0xd63638, new THREE.Vector3(1.72, 2.24, -1.62)),
+    breaker: makeStationArrow(0xf26419, new THREE.Vector3(1.42, 1.84, -0.9)),
+  };
+
   // Unused var safeguard check
   void matRubber;
 
@@ -961,6 +1028,9 @@ export function buildCabin(maxAniso: number): CabinAssembly {
     customGlbMount,
     defaultBuoy,
     alarmLights: [alarmLightL, alarmLightR],
+    lightStripMat,
+    hullLedMat,
+    stationArrows,
     stickerSlots,
     coffeeGlassStain,
     meteorStreaks,

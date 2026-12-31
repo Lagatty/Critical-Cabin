@@ -4,9 +4,18 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { SoundEngine } from './audio';
 import { buildCabin, type CabinAssembly, type FloatingProp } from './cabinBuilder';
 import {
+  CHAOS_COPY,
+  FAULT_COPY,
+  UI_COPY,
+  loadLanguage,
+  saveLanguage,
+} from './i18n';
+import {
   STICKER_CATALOG,
   createSeededRng,
   getDailyChallengeInfo,
+  loadProfile,
+  markTutorialCompleted,
   recordRunProgression,
 } from './progression';
 import { saveRankingEntry } from './ranking';
@@ -14,7 +23,6 @@ import { computeEmployeeRank, pickRobotQuip, type QuipEvent } from './robotQuips
 import { createStickerTexture, drawBulkheadDisplay } from './textures';
 import {
   CHAOS_META,
-  FAULT_META,
   type ActiveChaosEvent,
   type ActiveFaultSummary,
   type CameraMode,
@@ -25,7 +33,10 @@ import {
   type GameModeKind,
   type GamePhase,
   type GameSnapshot,
+  type Language,
+  type OffscreenFaultHint,
   type RobotQuip,
+  type ScorePopup,
   type ShiftDuration,
 } from './types';
 
@@ -52,13 +63,18 @@ interface ControllerRig {
   grip: THREE.Group;
   ray: THREE.XRTargetRaySpace;
   line: THREE.Line;
+  lineMat: THREE.LineBasicMaterial;
   cursor: THREE.Mesh;
+  cursorMat: THREE.MeshBasicMaterial;
+  fingerGroup: THREE.Group;
+  inputSource: XRInputSource | null;
   active: boolean;
   selecting: boolean;
   heldProp: FloatingProp | null;
   activeStation: FaultKind | null;
   lastPos: THREE.Vector3;
   vel: THREE.Vector3;
+  hoveredKey: string | null;
 }
 
 // Pre-allocated math helpers (Zero GC inside render loop)
@@ -125,7 +141,15 @@ export class CabinaGameEngine {
   private readonly particles: Particle[] = [];
   private readonly particleMesh: THREE.InstancedMesh;
 
+  // Dynamic lights (dimmed during Blackout chaos, plus camera headlamp)
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly keyLight: THREE.DirectionalLight;
+  private readonly rimLight: THREE.DirectionalLight;
+  private readonly headlamp: THREE.SpotLight;
+  private readonly headlampTarget: THREE.Object3D;
+
   // Game state (never triggers React render per frame)
+  private language: Language = loadLanguage();
   private phase: GamePhase = 'title';
   private gameMode: GameModeKind = 'standard';
   private dailyInfo = getDailyChallengeInfo();
@@ -151,14 +175,29 @@ export class CabinaGameEngine {
   private alertTimer = 0;
   private lastDisplayUpdate = 0;
   private lastSnapshotEmit = 0;
+  private lastCountdownSec = 11;
 
-  // Viral chaos, sarcastic robot, coffee splash & 3D stickers state
+  // Tactile feedback, popups, hover reticle & guided tutorial
+  private hoverLabel: string | null = null;
+  private hoverAction: string | null = null;
+  private lastHoverKey: string | null = null;
+  private lastHoverCheck = 0;
+  private scorePopup: ScorePopup | null = null;
+  private scorePopupTimer = 0;
+  private scorePopupSeq = 0;
+  private tutorialStep = 0;
+  private tutorialStep3Timer = 0;
+
+  // Viral chaos, sarcastic robot, coffee splash, wrench bonk & 3D stickers state
   private activeChaos: ActiveChaosEvent | null = null;
   private chaosCooldown = 19;
-  private chaosOrder: ChaosEventKind[] = ['zero-g', 'meteor', 'overdrive'];
+  private chaosOrder: ChaosEventKind[] = ['zero-g', 'meteor', 'overdrive', 'blackout', 'reverse-g'];
   private chaosIndex = 0;
   private meteorImpactTimer = 0;
   private meteorExtraFaultFired = false;
+  private blackoutRepairsThisRun = 0;
+  private wrenchBonksThisRun = 0;
+  private lastWrenchBonkAt = -10;
   private robotQuip: RobotQuip | null = null;
   private robotQuipTimer = 0;
   private lastQuipAt = -10;
@@ -193,6 +232,8 @@ export class CabinaGameEngine {
   private vrActive = false;
   private xrSession: XRSession | null = null;
   private controllers: ControllerRig[] = [];
+  private controllerGeos: THREE.BufferGeometry[] = [];
+  private controllerMats: THREE.Material[] = [];
 
   // Custom GLB & bundled asset state
   private gltfLoader = new GLTFLoader();
@@ -288,27 +329,36 @@ export class CabinaGameEngine {
     this.cameraRig.add(this.camera);
     this.scene.add(this.cameraRig);
 
-    // Warm/cool 3-point lighting rig (bright NASA-punk cockpit)
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x7a6552, 1.05);
-    this.scene.add(hemi);
+    // Warm/cool 3-point lighting rig (bright NASA-punk cockpit; dims during Blackout)
+    this.hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x7a6552, 1.05);
+    this.scene.add(this.hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff1d6, 2.0);
-    keyLight.position.set(1.8, 3.2, -3.5);
-    keyLight.castShadow = !this.isSoftwareGl;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.camera.left = -4;
-    keyLight.shadow.camera.right = 4;
-    keyLight.shadow.camera.top = 4;
-    keyLight.shadow.camera.bottom = -4;
-    keyLight.shadow.camera.near = 0.5;
-    keyLight.shadow.camera.far = 12;
-    keyLight.shadow.bias = -0.0005;
-    keyLight.shadow.normalBias = 0.02;
-    this.scene.add(keyLight);
+    this.keyLight = new THREE.DirectionalLight(0xfff1d6, 2.0);
+    this.keyLight.position.set(1.8, 3.2, -3.5);
+    this.keyLight.castShadow = !this.isSoftwareGl;
+    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.shadow.camera.left = -4;
+    this.keyLight.shadow.camera.right = 4;
+    this.keyLight.shadow.camera.top = 4;
+    this.keyLight.shadow.camera.bottom = -4;
+    this.keyLight.shadow.camera.near = 0.5;
+    this.keyLight.shadow.camera.far = 12;
+    this.keyLight.shadow.bias = -0.0005;
+    this.keyLight.shadow.normalBias = 0.02;
+    this.scene.add(this.keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x60a5fa, 0.9);
-    rimLight.position.set(-2.5, 2.2, 2.8);
-    this.scene.add(rimLight);
+    this.rimLight = new THREE.DirectionalLight(0x60a5fa, 0.9);
+    this.rimLight.position.set(-2.5, 2.2, 2.8);
+    this.scene.add(this.rimLight);
+
+    // Helmet emergency headlamp (activates automatically during Total Blackout)
+    this.headlamp = new THREE.SpotLight(0xfff7ed, 0, 9.5, Math.PI * 0.24, 0.45, 1.2);
+    this.headlamp.position.set(0, 0.02, 0);
+    this.headlampTarget = new THREE.Object3D();
+    this.headlampTarget.position.set(0, -0.06, -2.5);
+    this.camera.add(this.headlamp);
+    this.camera.add(this.headlampTarget);
+    this.headlamp.target = this.headlampTarget;
 
     // Build cabin assembly
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
@@ -358,7 +408,16 @@ export class CabinaGameEngine {
     this.loadBundledModels();
 
     // Update diegetic screen initially
-    drawBulkheadDisplay(this.cabin.display.ctx, this.cabin.display.texture, this.timeLeft, this.integrity, 0, this.phase);
+    drawBulkheadDisplay(
+      this.cabin.display.ctx,
+      this.cabin.display.texture,
+      this.timeLeft,
+      this.integrity,
+      0,
+      this.phase,
+      this.language,
+      null,
+    );
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -388,16 +447,41 @@ export class CabinaGameEngine {
       new THREE.Vector3(0, 0, 0),
       new THREE.Vector3(0, 0, -3.2),
     ]);
-    const lineMat = new THREE.LineBasicMaterial({ color: 0xf26419, transparent: true, opacity: 0.85 });
-    const cursorGeo = new THREE.SphereGeometry(0.025, 10, 10);
-    const cursorMat = new THREE.MeshBasicMaterial({ color: 0xeab308 });
-    const gripBodyGeo = new THREE.BoxGeometry(0.055, 0.055, 0.14);
-    const gripBodyMat = new THREE.MeshStandardMaterial({ color: 0x1f2a36, roughness: 0.45, metalness: 0.5 });
-    const gripAccentGeo = new THREE.BoxGeometry(0.06, 0.02, 0.05);
-    const gripAccentMat = new THREE.MeshStandardMaterial({ color: 0xf26419, roughness: 0.35 });
+    const cursorGeo = new THREE.SphereGeometry(0.024, 10, 10);
+
+    // 3D Retro-NASA Insulated Space-Glove VR Hand geometries & materials
+    const palmGeo = new THREE.BoxGeometry(0.072, 0.036, 0.088);
+    const cuffGeo = new THREE.CylinderGeometry(0.044, 0.048, 0.055, 14);
+    const cuffRingGeo = new THREE.TorusGeometry(0.046, 0.007, 8, 16);
+    const fingerGeo = new THREE.BoxGeometry(0.015, 0.015, 0.054);
+    const thumbGeo = new THREE.BoxGeometry(0.018, 0.018, 0.044);
+    const knuckleGeo = new THREE.BoxGeometry(0.074, 0.012, 0.018);
+
+    const suitWhiteMat = new THREE.MeshStandardMaterial({
+      color: 0xe7e5df,
+      roughness: 0.42,
+      metalness: 0.14,
+    });
+    const gloveGripMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.65,
+      metalness: 0.25,
+    });
+    const cuffOrangeMat = new THREE.MeshStandardMaterial({
+      color: 0xf26419,
+      roughness: 0.35,
+      metalness: 0.35,
+    });
+
+    this.controllerGeos.push(lineGeo, cursorGeo, palmGeo, cuffGeo, cuffRingGeo, fingerGeo, thumbGeo, knuckleGeo);
+    this.controllerMats.push(suitWhiteMat, gloveGripMat, cuffOrangeMat);
 
     for (let i = 0; i < 2; i++) {
       const ray = this.renderer.xr.getController(i);
+      const lineMat = new THREE.LineBasicMaterial({ color: 0xf26419, transparent: true, opacity: 0.85 });
+      const cursorMat = new THREE.MeshBasicMaterial({ color: 0xeab308 });
+      this.controllerMats.push(lineMat, cursorMat);
+
       const line = new THREE.Line(lineGeo, lineMat);
       line.visible = false;
       ray.add(line);
@@ -408,30 +492,62 @@ export class CabinaGameEngine {
       ray.add(cursor);
 
       const grip = this.renderer.xr.getControllerGrip(i);
-      const body = new THREE.Mesh(gripBodyGeo, gripBodyMat);
-      const accent = new THREE.Mesh(gripAccentGeo, gripAccentMat);
-      accent.position.set(0, 0.028, -0.02);
-      grip.add(body, accent);
+      const handSide = i === 0 ? -1 : 1;
+
+      const palm = new THREE.Mesh(palmGeo, suitWhiteMat);
+      palm.position.set(0, 0, -0.02);
+
+      const knuckle = new THREE.Mesh(knuckleGeo, cuffOrangeMat);
+      knuckle.position.set(0, 0.018, -0.052);
+
+      const cuff = new THREE.Mesh(cuffGeo, suitWhiteMat);
+      cuff.rotation.x = Math.PI / 2;
+      cuff.position.set(0, 0, 0.048);
+
+      const cuffRing = new THREE.Mesh(cuffRingGeo, cuffOrangeMat);
+      cuffRing.position.set(0, 0, 0.032);
+
+      const thumb = new THREE.Mesh(thumbGeo, gloveGripMat);
+      thumb.position.set(handSide * -0.042, -0.004, -0.036);
+      thumb.rotation.y = handSide * 0.42;
+
+      const fingerGroup = new THREE.Group();
+      fingerGroup.position.set(0, 0.002, -0.062);
+      for (let f = 0; f < 4; f++) {
+        const finger = new THREE.Mesh(fingerGeo, gloveGripMat);
+        finger.position.set(-0.026 + f * 0.0175, 0, -0.025);
+        fingerGroup.add(finger);
+      }
+
+      grip.add(palm, knuckle, cuff, cuffRing, thumb, fingerGroup);
 
       const rig: ControllerRig = {
         grip,
         ray,
         line,
+        lineMat,
         cursor,
+        cursorMat,
+        fingerGroup,
+        inputSource: null,
         active: false,
         selecting: false,
         heldProp: null,
         activeStation: null,
         lastPos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
+        hoveredKey: null,
       };
 
-      ray.addEventListener('connected', () => {
+      ray.addEventListener('connected', (event) => {
+        const data = (event as unknown as { data?: XRInputSource }).data;
+        rig.inputSource = data ?? null;
         rig.active = true;
         rig.line.visible = true;
         rig.cursor.visible = true;
       });
       ray.addEventListener('disconnected', () => {
+        rig.inputSource = null;
         rig.active = false;
         rig.line.visible = false;
         rig.cursor.visible = false;
@@ -439,23 +555,82 @@ export class CabinaGameEngine {
         this.releaseXRProp(rig);
         rig.activeStation = null;
       });
-      ray.addEventListener('selectstart', () => this.onXRSelectStart(rig));
-      ray.addEventListener('selectend', () => this.onXRSelectEnd(rig));
+      ray.addEventListener('selectstart', () => this.onXRSelectStart(rig, i));
+      ray.addEventListener('selectend', () => this.onXRSelectEnd(rig, i));
 
       this.cameraRig.add(ray, grip);
       this.controllers.push(rig);
     }
   }
 
-  private onXRSelectStart(rig: ControllerRig): void {
+  private pulseHaptics(intensity: number, durationMs: number, controllerIdx?: number): void {
+    if (!this.vrActive) return;
+    const targets =
+      typeof controllerIdx === 'number'
+        ? [this.controllers[controllerIdx]].filter(Boolean)
+        : this.controllers;
+    for (const rig of targets) {
+      if (!rig?.active || !rig.inputSource?.gamepad) continue;
+      try {
+        const gp = rig.inputSource.gamepad as unknown as {
+          hapticActuators?: Array<{ pulse?: (val: number, dur: number) => Promise<boolean> | void }>;
+          vibrationActuator?: {
+            playEffect?: (
+              type: string,
+              params: { duration: number; strongMagnitude: number; weakMagnitude: number },
+            ) => Promise<void> | void;
+          };
+        };
+        const actuator = gp.hapticActuators?.[0];
+        if (actuator?.pulse) {
+          void actuator.pulse(Math.min(1, Math.max(0.05, intensity)), durationMs);
+        } else if (gp.vibrationActuator?.playEffect) {
+          void gp.vibrationActuator.playEffect('dual-rumble', {
+            duration: durationMs,
+            strongMagnitude: Math.min(1, intensity),
+            weakMagnitude: Math.min(1, intensity * 0.6),
+          });
+        }
+      } catch {
+        // Ignore unsupported browser haptic calls
+      }
+    }
+  }
+
+  private onXRSelectStart(rig: ControllerRig, controllerIdx: number): void {
     this.sound.unlock();
     rig.selecting = true;
     if (this.phase === 'title') {
+      this.pulseHaptics(0.45, 40, controllerIdx);
       this.startShift();
       return;
     }
     if (this.phase !== 'playing') return;
 
+    // 1. Direct physical proximity grab (natural VR hand reach inside cockpit!)
+    rig.grip.getWorldPosition(_v3);
+    for (const prop of this.cabin.props) {
+      if (!prop.grabbable || prop.grabbed) continue;
+      if (prop.group.position.distanceTo(_v3) < 0.28) {
+        rig.heldProp = prop;
+        prop.grabbed = true;
+        this.sound.playGrab();
+        this.pulseHaptics(0.5, 45, controllerIdx);
+        rig.lastPos.copy(prop.group.position);
+        this.onTutorialGrabProp();
+        return;
+      }
+    }
+    for (const k of STATION_ORDER) {
+      if (this.faults[k].active && this.cabin.stations[k].focusPoint.distanceTo(_v3) < 0.38) {
+        rig.activeStation = k;
+        this.pulseHaptics(0.42, 40, controllerIdx);
+        this.handleStationTap(k);
+        return;
+      }
+    }
+
+    // 2. Fallback to precision laser raycast
     this.setRayFromXRController(rig.ray);
     const hits = this.raycaster.intersectObjects(this.clickTargets, true);
     if (hits.length === 0) return;
@@ -470,31 +645,39 @@ export class CabinaGameEngine {
         rig.heldProp = prop;
         prop.grabbed = true;
         this.sound.playGrab();
+        this.pulseHaptics(0.45, 40, controllerIdx);
         rig.lastPos.copy(prop.group.position);
+        this.onTutorialGrabProp();
         return;
       }
     }
     if (station) {
       rig.activeStation = station;
+      this.pulseHaptics(0.38, 35, controllerIdx);
       this.handleStationTap(station);
     }
   }
 
-  private onXRSelectEnd(rig: ControllerRig): void {
+  private onXRSelectEnd(rig: ControllerRig, controllerIdx: number): void {
     rig.selecting = false;
     if (rig.heldProp) {
-      // Check if released near fuse socket or leak patch
       const p = rig.heldProp;
       if (p.isFuse && this.faults.fuse.active) {
-        if (p.group.position.distanceTo(this.cabin.stations.fuse.focusPoint) < 0.55) {
-          this.completeFault('fuse', 150, '¡Fusible encajado en el aire!');
+        if (p.group.position.distanceTo(this.cabin.stations.fuse.focusPoint) < 0.58) {
+          this.pulseHaptics(0.8, 90, controllerIdx);
+          this.completeFault(
+            'fuse',
+            150,
+            this.language === 'en' ? 'Mid-air fuse snap!' : '¡Fusible encajado en el aire!',
+          );
           this.resetPropHome(p);
         }
       }
       if (p.isTape && this.faults.leak.active) {
-        if (p.group.position.distanceTo(this.cabin.stations.leak.focusPoint) < 0.58) {
-          this.advanceFault('leak', 0.45);
+        if (p.group.position.distanceTo(this.cabin.stations.leak.focusPoint) < 0.62) {
+          this.advanceFault('leak', 0.48);
           this.sound.playTapeApply();
+          this.pulseHaptics(0.45, 45, controllerIdx);
         }
       }
       this.releaseXRProp(rig);
@@ -505,7 +688,7 @@ export class CabinaGameEngine {
   private releaseXRProp(rig: ControllerRig): void {
     if (!rig.heldProp) return;
     rig.heldProp.grabbed = false;
-    rig.heldProp.velocity.copy(rig.vel).multiplyScalar(0.8);
+    rig.heldProp.velocity.copy(rig.vel).multiplyScalar(0.85);
     rig.heldProp = null;
   }
 
@@ -523,7 +706,11 @@ export class CabinaGameEngine {
       return;
     }
     if (!navigator.xr || !this.vrSupported) {
-      this.showAlert('WebXR no disponible en este navegador. Usa Meta Quest Browser o escritorio.');
+      this.showAlert(
+        this.language === 'en'
+          ? 'WebXR unavailable in this browser. Open in Meta Quest Browser or play on desktop.'
+          : 'WebXR no disponible en este navegador. Usa Meta Quest Browser o escritorio.',
+      );
       return;
     }
     try {
@@ -556,7 +743,54 @@ export class CabinaGameEngine {
       });
       this.emitSnapshot(true);
     } catch {
-      this.showAlert('No se pudo iniciar la sesión VR.');
+      this.showAlert(
+        this.language === 'en' ? 'Could not start VR session.' : 'No se pudo iniciar la sesión VR.',
+      );
+    }
+  }
+
+  public setLanguage(lang: Language): void {
+    if (this.language === lang) return;
+    this.language = lang;
+    saveLanguage(lang);
+    if (this.activeChaos) {
+      const copy = CHAOS_COPY[lang][this.activeChaos.kind];
+      this.activeChaos.label = copy.label;
+      this.activeChaos.subtitle = copy.subtitle;
+    }
+    const activeCount = STATION_ORDER.filter((k) => this.faults[k].active).length;
+    drawBulkheadDisplay(
+      this.cabin.display.ctx,
+      this.cabin.display.texture,
+      this.timeLeft,
+      this.integrity,
+      activeCount,
+      this.phase,
+      this.language,
+      this.activeChaos?.label ?? null,
+    );
+    this.emitSnapshot(true);
+  }
+
+  public dismissTutorial(): void {
+    this.tutorialStep = 0;
+    this.tutorialStep3Timer = 0;
+    markTutorialCompleted();
+    this.onProfileUpdated?.();
+    this.emitSnapshot(true);
+  }
+
+  public replayTutorial(): void {
+    this.tutorialStep = 1;
+    this.tutorialStep3Timer = 0;
+    this.emitSnapshot(true);
+  }
+
+  private onTutorialGrabProp(): void {
+    if (this.tutorialStep === 2) {
+      this.tutorialStep = 3;
+      this.tutorialStep3Timer = 5.5;
+      this.emitSnapshot(true);
     }
   }
 
@@ -630,7 +864,8 @@ export class CabinaGameEngine {
     this.cabin.coffeeGlassStain.visible = false;
     (this.cabin.coffeeGlassStain.material as THREE.MeshBasicMaterial).opacity = 0;
     this.sound.playWipeVisor();
-    this.showAlert('Visor limpio');
+    this.pulseHaptics(0.35, 35);
+    this.showAlert(this.language === 'en' ? 'Visor clean' : 'Visor limpio');
     this.emitSnapshot(true);
   }
 
@@ -669,13 +904,24 @@ export class CabinaGameEngine {
     this.desktopActiveStation = null;
     this.desktopHeldProp = null;
     this.focusedStation = null;
+    this.hoverLabel = null;
+    this.hoverAction = null;
+    this.scorePopup = null;
+    this.scorePopupTimer = 0;
+    this.lastCountdownSec = 11;
     this.targetYaw = 0;
     this.targetPitch = -0.06;
 
-    // Reset viral micro-events, coffee splash & robot quips
+    // Interactive guided tutorial on first shift (or if user clicked Replay Tutorial)
+    if (this.tutorialStep === 0 && !loadProfile().tutorialCompleted) {
+      this.tutorialStep = 1;
+    }
+    this.tutorialStep3Timer = 0;
+
+    // Reset viral micro-events, coffee splash, wrench bonks & robot quips
     this.clearChaosEvent();
-    this.chaosCooldown = 17.5 + this.rng() * 3.0;
-    const pool: ChaosEventKind[] = ['zero-g', 'meteor', 'overdrive'];
+    this.chaosCooldown = 16.5 + this.rng() * 3.0;
+    const pool: ChaosEventKind[] = ['zero-g', 'meteor', 'overdrive', 'blackout', 'reverse-g'];
     for (let i = pool.length - 1; i > 0; i--) {
       const j = Math.floor(this.rng() * (i + 1));
       const tmp = pool[i];
@@ -684,6 +930,9 @@ export class CabinaGameEngine {
     }
     this.chaosOrder = pool;
     this.chaosIndex = 0;
+    this.blackoutRepairsThisRun = 0;
+    this.wrenchBonksThisRun = 0;
+    this.lastWrenchBonkAt = -10;
     this.lowHullWarned = false;
     this.coffeeSplash = 0;
     this.coffeeSplashesThisRun = 0;
@@ -715,11 +964,17 @@ export class CabinaGameEngine {
           : 'shift_start';
     this.sayQuip(startEvent, true);
     this.showAlert(
-      this.gameMode === 'daily'
-        ? `Reto Diario ${this.dailyInfo.code} · ¡Suerte!`
-        : this.gameMode === 'nightmare'
-          ? '¡Modo Pesadilla! Reparaciones ×1.5'
-          : '¡Turno iniciado! Atiende las alertas 1–4',
+      this.language === 'en'
+        ? this.gameMode === 'daily'
+          ? `Daily Run ${this.dailyInfo.code} · Good luck!`
+          : this.gameMode === 'nightmare'
+            ? 'Nightmare Mode! ×1.5 repair points'
+            : 'Shift started! Fix alerts 1–4'
+        : this.gameMode === 'daily'
+          ? `Reto Diario ${this.dailyInfo.code} · ¡Suerte!`
+          : this.gameMode === 'nightmare'
+            ? '¡Modo Pesadilla! Reparaciones ×1.5'
+            : '¡Turno iniciado! Atiende las alertas 1–4',
     );
     this.triggerRandomFault(true);
     this.emitSnapshot(true);
@@ -780,12 +1035,16 @@ export class CabinaGameEngine {
     this.cameraMode = modes[(idx + 1) % modes.length];
     if (this.cameraMode !== 'first-person') {
       this.showAlert(
-        this.cameraMode === 'spectator-cabin'
-          ? 'Vista Espectador: Cabina estabilizada'
-          : 'Vista Espectador: Órbita cinematográfica',
+        this.language === 'en'
+          ? this.cameraMode === 'spectator-cabin'
+            ? 'Spectator Cam: Stabilized cabin'
+            : 'Spectator Cam: Cinematic orbit'
+          : this.cameraMode === 'spectator-cabin'
+            ? 'Vista Espectador: Cabina estabilizada'
+            : 'Vista Espectador: Órbita cinematográfica',
       );
     } else {
-      this.showAlert('Vista en primera persona');
+      this.showAlert(this.language === 'en' ? 'First-person camera' : 'Vista en primera persona');
     }
     this.emitSnapshot(true);
   }
@@ -817,7 +1076,8 @@ export class CabinaGameEngine {
     if (this.phase === 'playing' && this.faults[kind].active) {
       this.handleStationTap(kind);
       this.advanceFault(kind, 0.35);
-      this.showAlert(`Comando de voz: ${FAULT_META[kind].shortLabel}`);
+      const label = FAULT_COPY[this.language][kind].shortLabel;
+      this.showAlert(this.language === 'en' ? `Voice command: ${label}` : `Comando de voz: ${label}`);
     }
   }
 
@@ -839,7 +1099,9 @@ export class CabinaGameEngine {
     this.shakeIntensity = Math.max(this.shakeIntensity, 0.035);
     this.sound.playDrop(1.2);
     this.sayQuip('noise_spike');
-    this.showAlert('¡Demasiado ruido! Objetos flotando');
+    this.showAlert(
+      this.language === 'en' ? 'Too loud! Loose props floating' : '¡Demasiado ruido! Objetos flotando',
+    );
   }
 
   public loadCustomGlbFile(file: File): void {
@@ -1019,9 +1281,10 @@ export class CabinaGameEngine {
   }
 
   private loadBundledModels(): void {
+    const assetBase = `${import.meta.env.BASE_URL}assets/`;
     // 1. Assistant Robot Buoy (BoyaRobot.glb)
     this.gltfLoader.load(
-      '/assets/BoyaRobot.glb',
+      `${assetBase}BoyaRobot.glb`,
       (gltf) => {
         if (this.disposed) return;
         const model = gltf.scene;
@@ -1048,7 +1311,7 @@ export class CabinaGameEngine {
 
     // 2. Atlas-packed Fuse + Coffee Mug (Fusible+TasaCafe.glb)
     this.gltfLoader.load(
-      '/assets/Fusible+TasaCafe.glb',
+      `${assetBase}Fusible+TasaCafe.glb`,
       (gltf) => {
         if (this.disposed) return;
         this.trackLoadedObjectResources(gltf.scene);
@@ -1152,7 +1415,7 @@ export class CabinaGameEngine {
   private sayQuip(event: QuipEvent, force = false): void {
     if (!force && this.elapsed - this.lastQuipAt < 3.4) return;
     this.lastQuipAt = this.elapsed;
-    const picked = pickRobotQuip(event, this.rng);
+    const picked = pickRobotQuip(event, this.language, this.rng);
     this.quipSeq += 1;
     this.robotQuip = { text: picked.text, mood: picked.mood, id: this.quipSeq };
     this.robotQuipTimer = 4.3;
@@ -1164,10 +1427,11 @@ export class CabinaGameEngine {
     const kind = this.chaosOrder[this.chaosIndex % this.chaosOrder.length];
     this.chaosIndex += 1;
     const meta = CHAOS_META[kind];
+    const copy = CHAOS_COPY[this.language][kind];
     this.activeChaos = {
       kind,
-      label: meta.label,
-      subtitle: meta.subtitle,
+      label: copy.label,
+      subtitle: copy.subtitle,
       timeLeft: meta.duration,
       duration: meta.duration,
     };
@@ -1175,10 +1439,10 @@ export class CabinaGameEngine {
     this.meteorExtraFaultFired = false;
 
     this.sound.playChaosAlert(kind);
+    this.pulseHaptics(0.75, 130);
     this.shakeIntensity = Math.max(this.shakeIntensity, 0.045);
 
     if (kind === 'zero-g') {
-      // Launch loose objects gently into zero gravity — including the coffee mug!
       for (const p of this.cabin.props) {
         if (p.grabbed) continue;
         p.velocity.x += (this.rng() - 0.5) * 1.1;
@@ -1193,6 +1457,16 @@ export class CabinaGameEngine {
         m.position.set(-7 + idx * 2.1, 4.4 + (idx % 3) * 1.2, -9.5 - (idx % 3) * 2.4);
       });
       this.sayQuip('chaos_meteor', true);
+    } else if (kind === 'blackout') {
+      this.sayQuip('chaos_blackout', true);
+    } else if (kind === 'reverse-g') {
+      for (const p of this.cabin.props) {
+        if (p.grabbed) continue;
+        p.velocity.y += 1.9 + this.rng() * 0.9;
+        p.velocity.x += (this.rng() - 0.5) * 0.8;
+        p.angVel.set((this.rng() - 0.5) * 6, (this.rng() - 0.5) * 6, (this.rng() - 0.5) * 6);
+      }
+      this.sayQuip('chaos_reverse_g', true);
     } else {
       this.sayQuip('chaos_overdrive', true);
     }
@@ -1215,13 +1489,18 @@ export class CabinaGameEngine {
     this.cabin.coffeeGlassStain.visible = true;
     (this.cabin.coffeeGlassStain.material as THREE.MeshBasicMaterial).opacity = 0.88;
     this.sound.playCoffeeSplash();
+    this.pulseHaptics(0.65, 110);
     this.shakeIntensity = Math.max(this.shakeIntensity, 0.032);
     const mug = this.cabin.props.find((p) => p.id === 'coffee_mug');
     if (mug) {
       this.spawnBurst(mug.group.position, 'coffee', 18);
     }
     this.sayQuip('coffee_splash', true);
-    this.showAlert('¡Café en el visor! Pulsa F o haz click para limpiar');
+    this.showAlert(
+      this.language === 'en'
+        ? 'Coffee on visor! Press F or click to wipe'
+        : '¡Café en el visor! Pulsa F o haz click para limpiar',
+    );
     this.emitSnapshot(true);
   }
 
@@ -1240,11 +1519,12 @@ export class CabinaGameEngine {
     f.sparkTimer = 0.1;
 
     this.sound.playFaultAlarm(inactive.length <= 2);
+    this.pulseHaptics(0.35, 55);
     this.shakeIntensity = Math.max(this.shakeIntensity, 0.025);
 
+    const en = this.language === 'en';
     const anchorPos = this.cabin.stations[kind].focusPoint;
     if (kind === 'fuse') {
-      // Eject spare fuse into zero-g flight for slapstick comedy!
       const fuseProp = this.cabin.props.find((p) => p.isFuse);
       if (fuseProp && !fuseProp.grabbed) {
         fuseProp.group.position.set(-1.15, 1.32, -0.95);
@@ -1253,24 +1533,31 @@ export class CabinaGameEngine {
       }
       this.spawnBurst(anchorPos, 'spark', 18);
       this.sound.playSpark();
-      this.showAlert('¡Fusible eyectado! Atrápalo y enchúfalo (2)');
+      this.showAlert(
+        en ? 'Fuse ejected! Catch & snap it in (2)' : '¡Fusible eyectado! Atrápalo y enchúfalo (2)',
+      );
     } else if (kind === 'leak') {
       this.spawnBurst(anchorPos, 'steam', 16);
-      // Slight suction tug on loose props
       for (const p of this.cabin.props) {
         if (!p.grabbed) {
           p.velocity.y += 0.28 + this.rng() * 0.2;
           p.velocity.x -= 0.15 + this.rng() * 0.12;
         }
       }
-      this.showAlert('¡Fuga en el casco! Sella con cinta (1)');
+      this.showAlert(
+        en ? 'Hull leak! Seal with duct tape (1)' : '¡Fuga en el casco! Sella con cinta (1)',
+      );
     } else if (kind === 'valve') {
       this.spawnBurst(anchorPos, 'steam', 14);
-      this.showAlert('¡Válvula sobrecalentada! Gírala (3)');
+      this.showAlert(
+        en ? 'Overheated valve! Turn it shut (3)' : '¡Válvula sobrecalentada! Gírala (3)',
+      );
     } else if (kind === 'breaker') {
       this.spawnBurst(anchorPos, 'spark', 16);
       this.sound.playSpark();
-      this.showAlert('¡Disyuntor disparado! Abre tapa y baja palanca (4)');
+      this.showAlert(
+        en ? 'Breaker tripped! Open cover & flip lever (4)' : '¡Disyuntor disparado! Abre tapa y baja palanca (4)',
+      );
     }
     if (!isFirst) {
       const quipMap: Record<FaultKind, QuipEvent> = {
@@ -1290,23 +1577,26 @@ export class CabinaGameEngine {
       this.sound.playSwitchClunk();
       return;
     }
+    const en = this.language === 'en';
     if (kind === 'breaker') {
       if (!f.coverOpen) {
         f.coverOpen = true;
         f.progress = 0.42;
         this.sound.playSwitchClunk();
         this.spawnBurst(this.cabin.stations.breaker.focusPoint, 'spark', 8);
-        this.showAlert('Tapa abierta: pulsa otra vez para bajar la palanca');
+        this.showAlert(
+          en ? 'Cover open: click again to flip the lever' : 'Tapa abierta: pulsa otra vez para bajar la palanca',
+        );
         this.emitSnapshot(true);
       } else {
-        this.completeFault('breaker', 0, '¡Energía restaurada!');
+        this.completeFault('breaker', 0, en ? 'Power restored!' : '¡Energía restaurada!');
       }
     } else if (kind === 'leak') {
       this.sound.playTapeApply();
       this.advanceFault('leak', this.desktopHeldProp?.isTape ? 0.5 : 0.34);
     } else if (kind === 'fuse') {
       if (this.desktopHeldProp?.isFuse) {
-        this.completeFault('fuse', 120, '¡Encaje perfecto!');
+        this.completeFault('fuse', 120, en ? 'Perfect snap!' : '¡Encaje perfecto!');
         this.resetPropHome(this.desktopHeldProp);
         this.desktopHeldProp = null;
       } else {
@@ -1319,17 +1609,58 @@ export class CabinaGameEngine {
     }
   }
 
+  private triggerWrenchBonk(kind: 'valve' | 'breaker'): void {
+    const f = this.faults[kind];
+    if (!f.active || this.elapsed - this.lastWrenchBonkAt < 1.5) return;
+    this.lastWrenchBonkAt = this.elapsed;
+    this.wrenchBonksThisRun += 1;
+    this.sound.playWrenchBonk();
+    this.pulseHaptics(0.75, 95);
+    this.shakeIntensity = Math.max(this.shakeIntensity, 0.028);
+    this.spawnBurst(this.cabin.stations[kind].focusPoint, 'spark', 14);
+    this.sayQuip('wrench_bonk', true);
+
+    if (kind === 'breaker') {
+      if (!f.coverOpen) {
+        f.coverOpen = true;
+        f.progress = Math.max(f.progress, 0.52);
+        this.showAlert(
+          this.language === 'en'
+            ? 'Percussive maintenance! Cover popped open'
+            : '¡Mantenimiento a golpes! Tapa abierta',
+        );
+        this.emitSnapshot(true);
+      } else {
+        this.completeFault(
+          'breaker',
+          90,
+          this.language === 'en' ? 'Wrench percussive fix!' : '¡Arreglo con llave maestra!',
+        );
+      }
+    } else {
+      this.advanceFault('valve', 0.42);
+    }
+  }
+
   private advanceFault(kind: FaultKind, delta: number): void {
     const f = this.faults[kind];
     if (!f.active) return;
     f.progress = Math.min(1, f.progress + delta);
     if (f.progress >= 1) {
-      const msgs: Record<FaultKind, string> = {
-        leak: '¡Fuga sellada!',
-        fuse: '¡Fusible colocado!',
-        valve: '¡Presión controlada!',
-        breaker: '¡Energía restaurada!',
-      };
+      const en = this.language === 'en';
+      const msgs: Record<FaultKind, string> = en
+        ? {
+            leak: 'Hull leak sealed!',
+            fuse: 'Fuse installed!',
+            valve: 'Pressure stabilized!',
+            breaker: 'Power restored!',
+          }
+        : {
+            leak: '¡Fuga sellada!',
+            fuse: '¡Fusible colocado!',
+            valve: '¡Presión controlada!',
+            breaker: '¡Energía restaurada!',
+          };
       this.completeFault(kind, 0, msgs[kind]);
     }
   }
@@ -1346,19 +1677,36 @@ export class CabinaGameEngine {
     this.combo += 1;
     this.maxCombo = Math.max(this.maxCombo, this.combo);
 
+    if (this.activeChaos?.kind === 'blackout') {
+      this.blackoutRepairsThisRun += 1;
+    }
+
     const modeMult = this.gameMode === 'nightmare' ? 1.5 : 1.0;
-    const chaosMult =
-      this.activeChaos?.kind === 'overdrive'
-        ? 2.0
-        : this.activeChaos?.kind === 'zero-g'
-          ? 1.5
-          : 1.0;
+    const chaosMult = this.activeChaos ? CHAOS_META[this.activeChaos.kind].multiplier : 1.0;
     const points = Math.round((200 + bonus) * (1 + (this.combo - 1) * 0.25) * modeMult * chaosMult);
     this.score += points;
     this.integrity = Math.min(100, this.integrity + 6);
     this.pressure = Math.min(100, this.pressure + 14);
 
-    // Tactile game feel: brief hitstop + camera punch + mint particles + ascending chime
+    // Floating tactile score popup
+    this.scorePopupSeq += 1;
+    this.scorePopup = {
+      id: this.scorePopupSeq,
+      points,
+      label: chaosMult > 1 ? `${msg} ×${chaosMult}` : msg,
+      accent: chaosMult > 1 ? '#EAB308' : '#4ADE80',
+    };
+    this.scorePopupTimer = 1.45;
+
+    // Guided tutorial progression
+    if (this.tutorialStep === 1) {
+      this.tutorialStep = 2;
+    } else if (this.tutorialStep === 2 && this.repairs >= 2) {
+      this.tutorialStep = 3;
+      this.tutorialStep3Timer = 5.5;
+    }
+
+    // Tactile game feel: brief hitstop + camera punch + mint particles + ascending chime + VR haptics
     if (kind === 'fuse') {
       this.fuseRepairFlash = 1.2;
     }
@@ -1366,6 +1714,7 @@ export class CabinaGameEngine {
     this.shakeIntensity = Math.max(this.shakeIntensity, 0.022);
     this.spawnBurst(this.cabin.stations[kind].focusPoint, 'mint', 22);
     this.sound.playRepairSuccess(this.combo);
+    this.pulseHaptics(0.65, 80);
 
     if (this.combo >= 5) {
       this.sayQuip('combo_5', true);
@@ -1387,23 +1736,41 @@ export class CabinaGameEngine {
     this.sound.setSteamIntensity(0);
     this.sound.setMusicState(false, 0, false, false);
     this.sound.playShiftEnd(outcome === 'victory');
+    this.pulseHaptics(outcome === 'victory' ? 0.55 : 0.9, 220);
     this.desktopActiveStation = null;
     this.desktopHeldProp = null;
+    this.hoverLabel = null;
+    this.hoverAction = null;
+
+    if (this.tutorialStep > 0) {
+      this.tutorialStep = 0;
+      markTutorialCompleted();
+    }
 
     if (outcome === 'victory') {
       const bonus = Math.round(this.integrity * 8 * (this.gameMode === 'nightmare' ? 1.5 : 1));
       this.score += bonus;
     }
 
-    this.rank = computeEmployeeRank(this.score, this.repairs, this.integrity, outcome, this.gameMode);
+    this.rank = computeEmployeeRank(
+      this.score,
+      this.repairs,
+      this.integrity,
+      outcome,
+      this.gameMode,
+      this.language,
+    );
 
     const prog = recordRunProgression({
       score: this.score,
       repairs: this.repairs,
       maxCombo: this.maxCombo,
       coffeeSplashes: this.coffeeSplashesThisRun,
+      blackoutRepairs: this.blackoutRepairsThisRun,
+      wrenchBonks: this.wrenchBonksThisRun,
       gameMode: this.gameMode,
       outcome,
+      lang: this.language,
     });
     this.newlyUnlocked = prog.newlyUnlocked;
     this.applyEquippedStickers(prog.profile.equippedStickers);
@@ -1516,6 +1883,23 @@ export class CabinaGameEngine {
       }
     }
 
+    // Score popup decay
+    if (this.scorePopupTimer > 0) {
+      this.scorePopupTimer -= dt;
+      if (this.scorePopupTimer <= 0) {
+        this.scorePopup = null;
+        this.emitSnapshot(true);
+      }
+    }
+
+    // Tutorial Step 3 auto-complete timer
+    if (this.tutorialStep === 3 && this.tutorialStep3Timer > 0) {
+      this.tutorialStep3Timer -= dt;
+      if (this.tutorialStep3Timer <= 0) {
+        this.dismissTutorial();
+      }
+    }
+
     // Coffee visor & 3D glass stain gradual drip decay
     if (this.coffeeSplash > 0) {
       this.coffeeSplash = Math.max(0, this.coffeeSplash - dt * 0.125);
@@ -1586,14 +1970,15 @@ export class CabinaGameEngine {
       this.updatePlayingSimulation(simDt);
     }
 
-    // Update XR controllers & desktop held prop
+    // Update XR controllers & desktop held prop / hover reticle
     this.updateXRControllers(dt);
     this.updateDesktopHeldProp(dt);
+    this.updateDesktopHover();
 
-    // Update physics props (zero-g floating when pressure drops!)
+    // Update physics props (zero-g / reverse-g floating & wrench percussive maintenance)
     this.updateProps(simDt || dt * 0.25);
 
-    // Update station visuals (beacons, valves, breaker cover/lever, cracks, patches)
+    // Update station visuals (beacons, arrows, hull LEDs, blackout lighting, headlamp)
     this.updateStationVisuals(dt);
 
     // Update particles
@@ -1615,6 +2000,8 @@ export class CabinaGameEngine {
         this.integrity,
         activeCount,
         this.phase,
+        this.language,
+        this.activeChaos?.label ?? null,
       );
     }
 
@@ -1634,6 +2021,17 @@ export class CabinaGameEngine {
       return;
     }
 
+    // Final-10-seconds adrenaline countdown audio & Boya-Bot quip
+    const secCeil = Math.ceil(this.timeLeft);
+    if (secCeil <= 10 && secCeil < this.lastCountdownSec && secCeil > 0) {
+      this.lastCountdownSec = secCeil;
+      this.sound.playCountdownTick(secCeil <= 3);
+      if (secCeil <= 3) this.pulseHaptics(0.4, 45);
+      if (secCeil === 10) {
+        this.sayQuip('final_countdown', true);
+      }
+    }
+
     // Surprise Chaos Micro-Events every ~20 seconds
     if (this.activeChaos) {
       this.activeChaos.timeLeft -= dt;
@@ -1642,6 +2040,7 @@ export class CabinaGameEngine {
         if (this.meteorImpactTimer <= 0) {
           this.meteorImpactTimer = 2.1 + this.rng() * 0.8;
           this.sound.playMeteorImpact();
+          this.pulseHaptics(0.85, 130);
           this.shakeIntensity = Math.max(this.shakeIntensity, 0.055);
           for (const p of this.cabin.props) {
             if (!p.grabbed) {
@@ -1759,15 +2158,42 @@ export class CabinaGameEngine {
 
   private updateXRControllers(dt: number): void {
     if (!this.vrActive) return;
-    for (const rig of this.controllers) {
+    for (let idx = 0; idx < this.controllers.length; idx++) {
+      const rig = this.controllers[idx];
       if (!rig.active) continue;
+
+      // Smooth articulated space-glove finger curl when gripping/selecting
+      const targetCurl = rig.selecting || rig.heldProp ? 1.12 : 0.14;
+      rig.fingerGroup.rotation.x = THREE.MathUtils.damp(rig.fingerGroup.rotation.x, targetCurl, 16, dt);
+
       this.setRayFromXRController(rig.ray);
       const hits = this.raycaster.intersectObjects(this.clickTargets, true);
       if (hits.length > 0) {
         rig.cursor.position.set(0, 0, -Math.min(hits[0].distance, 3.0));
+        const propId = hits[0].object.userData.propId as string | undefined;
+        const station = hits[0].object.userData.station as FaultKind | undefined;
+        const nextKey = propId ? `p:${propId}` : station ? `s:${station}` : null;
+        if (nextKey && nextKey !== rig.hoveredKey) {
+          rig.hoveredKey = nextKey;
+          this.pulseHaptics(0.14, 18, idx);
+        }
+        if (station && this.faults[station].active) {
+          rig.lineMat.color.setHex(0xeab308);
+          rig.cursorMat.color.setHex(0xd63638);
+        } else if (propId) {
+          rig.lineMat.color.setHex(0x38bdf8);
+          rig.cursorMat.color.setHex(0x7dd3fc);
+        } else {
+          rig.lineMat.color.setHex(0xf26419);
+          rig.cursorMat.color.setHex(0xeab308);
+        }
       } else {
         rig.cursor.position.set(0, 0, -1.6);
+        rig.hoveredKey = null;
+        rig.lineMat.color.setHex(0xf26419);
+        rig.cursorMat.color.setHex(0xeab308);
       }
+
       _v1.set(0, 0, -0.75).applyMatrix4(rig.ray.matrixWorld);
       rig.vel.subVectors(_v1, rig.lastPos).divideScalar(Math.max(dt, 0.008));
       rig.lastPos.copy(_v1);
@@ -1783,9 +2209,75 @@ export class CabinaGameEngine {
       if (rig.selecting && rig.activeStation && this.faults[rig.activeStation].active) {
         if (rig.activeStation !== 'breaker') {
           this.advanceFault(rig.activeStation, dt * 0.72);
+          if (rig.activeStation === 'valve' && Math.random() < dt * 7) {
+            this.sound.playValveTick();
+            this.pulseHaptics(0.24, 22, idx);
+          }
         }
       }
     }
+  }
+
+  private updateDesktopHover(): void {
+    if (this.vrActive || this.phase !== 'playing' || this.draggingLook || this.desktopHeldProp) {
+      if (this.hoverLabel !== null) {
+        this.hoverLabel = null;
+        this.hoverAction = null;
+        this.lastHoverKey = null;
+      }
+      return;
+    }
+    if (this.elapsed - this.lastHoverCheck < 0.08) return;
+    this.lastHoverCheck = this.elapsed;
+
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const hits = this.raycaster.intersectObjects(this.clickTargets, true);
+    if (hits.length === 0) {
+      this.hoverLabel = null;
+      this.hoverAction = null;
+      this.lastHoverKey = null;
+      return;
+    }
+
+    const hit = hits[0];
+    const station = hit.object.userData.station as FaultKind | undefined;
+    const propId = hit.object.userData.propId as string | undefined;
+    const ui = UI_COPY[this.language];
+
+    if (station && this.faults[station].active) {
+      const key = `s:${station}`;
+      if (this.lastHoverKey !== key) {
+        this.lastHoverKey = key;
+        this.sound.playHoverTick();
+      }
+      this.hoverLabel = FAULT_COPY[this.language][station].label;
+      this.hoverAction = station === 'breaker' ? ui.hoverBreaker : ui.hoverRepair;
+      return;
+    }
+
+    if (propId) {
+      const prop = this.cabin.props.find((p) => p.id === propId);
+      if (prop) {
+        const key = `p:${propId}`;
+        if (this.lastHoverKey !== key) {
+          this.lastHoverKey = key;
+          this.sound.playHoverTick();
+        }
+        const propNamesEn: Record<string, string> = {
+          duct_tape: 'Industrial Tape',
+          spare_fuse: 'Spare Fuse',
+          coffee_mug: 'Zero-G Coffee Mug',
+          wrench: 'Orbital Wrench',
+        };
+        this.hoverLabel = this.language === 'en' ? (propNamesEn[prop.id] ?? prop.label) : prop.label;
+        this.hoverAction = ui.hoverGrab;
+        return;
+      }
+    }
+
+    this.hoverLabel = null;
+    this.hoverAction = null;
+    this.lastHoverKey = null;
   }
 
   private updateDesktopHeldProp(dt: number): void {
@@ -1805,8 +2297,13 @@ export class CabinaGameEngine {
 
   private updateProps(dt: number): void {
     const forceZeroG = this.activeChaos?.kind === 'zero-g';
-    const lowG = forceZeroG ? 1 : 1 - Math.max(0, Math.min(1, (this.pressure - 20) / 80));
-    const gravity = forceZeroG ? 0.06 : THREE.MathUtils.lerp(-5.8, -0.18, lowG);
+    const forceReverseG = this.activeChaos?.kind === 'reverse-g';
+    const lowG = forceZeroG || forceReverseG ? 1 : 1 - Math.max(0, Math.min(1, (this.pressure - 20) / 80));
+    const gravity = forceReverseG
+      ? 3.6
+      : forceZeroG
+        ? 0.06
+        : THREE.MathUtils.lerp(-5.8, -0.18, lowG);
     const deskTopY = 1.02;
 
     for (const p of this.cabin.props) {
@@ -1815,15 +2312,15 @@ export class CabinaGameEngine {
       const nearHome =
         p.group.position.distanceTo(p.homePos) < 0.08 &&
         p.velocity.lengthSq() < 0.01 &&
-        lowG < 0.25;
+        lowG < 0.25 &&
+        !forceReverseG;
 
       if (nearHome && this.phase !== 'playing') {
         p.group.position.y = THREE.MathUtils.damp(p.group.position.y, p.homePos.y, 6, dt);
         continue;
       }
 
-      if (lowG > 0.28 && Math.random() < dt * lowG * 0.8) {
-        // Comedy zero-G float drift when hull leaks pressure or Zero-G event runs!
+      if (lowG > 0.28 && !forceReverseG && Math.random() < dt * lowG * 0.8) {
         p.velocity.x += (Math.random() - 0.5) * 0.55;
         p.velocity.y += (0.25 + Math.random() * 0.5) * lowG;
         p.velocity.z += (Math.random() - 0.5) * 0.4;
@@ -1892,6 +2389,20 @@ export class CabinaGameEngine {
         p.velocity.z = -Math.abs(p.velocity.z) * 0.58;
       }
       if (bounced > 0.85) this.sound.playDrop(bounced);
+
+      // Percussive Wrench Maintenance Easter Egg!
+      if (p.id === 'wrench' && this.phase === 'playing' && p.velocity.length() > 1.0) {
+        if (this.faults.valve.active && pos.distanceTo(this.cabin.stations.valve.focusPoint) < 0.6) {
+          this.triggerWrenchBonk('valve');
+          p.velocity.multiplyScalar(-0.45);
+        } else if (
+          this.faults.breaker.active &&
+          pos.distanceTo(this.cabin.stations.breaker.focusPoint) < 0.6
+        ) {
+          this.triggerWrenchBonk('breaker');
+          p.velocity.multiplyScalar(-0.45);
+        }
+      }
 
       // Physical coffee splash when the mug slams the viewport glass or flies into the visor!
       if (p.id === 'coffee_mug' && this.phase === 'playing') {
@@ -2010,17 +2521,64 @@ export class CabinaGameEngine {
       }
     }
 
-    if (this.activeChaos?.kind === 'overdrive') {
+    // Animate floating 3D directional warning chevrons above active stations
+    for (const k of STATION_ORDER) {
+      const arrow = this.cabin.stationArrows[k];
+      const f = this.faults[k];
+      arrow.visible = f.active && this.phase === 'playing';
+      if (arrow.visible) {
+        const baseY = (arrow.userData.baseY as number | undefined) ?? arrow.position.y;
+        arrow.position.y = baseY + Math.sin(this.elapsed * 6.5) * 0.055;
+        arrow.rotation.y += dt * 3.0;
+      }
+    }
+
+    // Diegetic console hull integrity LEDs
+    const ledHex = this.integrity > 55 ? 0x16a34a : this.integrity > 25 ? 0xeab308 : 0xd63638;
+    this.cabin.hullLedMat.color.setHex(ledHex);
+    this.cabin.hullLedMat.emissive.setHex(ledHex);
+    this.cabin.hullLedMat.emissiveIntensity = this.integrity <= 25 ? 0.5 + blink * 1.4 : 1.05;
+
+    // Dynamic cabin lighting for Blackout, Reverse-G, Overdrive & Zero-G
+    const isBlackout = this.activeChaos?.kind === 'blackout';
+    const isReverseG = this.activeChaos?.kind === 'reverse-g';
+
+    this.hemiLight.intensity = THREE.MathUtils.damp(this.hemiLight.intensity, isBlackout ? 0.12 : 1.05, 6, dt);
+    this.keyLight.intensity = THREE.MathUtils.damp(this.keyLight.intensity, isBlackout ? 0.1 : 2.0, 6, dt);
+    this.rimLight.intensity = THREE.MathUtils.damp(this.rimLight.intensity, isBlackout ? 0.08 : 0.9, 6, dt);
+    this.headlamp.intensity = THREE.MathUtils.damp(this.headlamp.intensity, isBlackout ? 5.2 : 0, 8, dt);
+
+    if (isBlackout) {
+      this.cabin.lightStripMat.emissive.setHex(0xef4444);
+      this.cabin.lightStripMat.emissiveIntensity = 0.08 + blink * 0.14;
+      this.cabin.alarmLights[0].color.setHex(0xd63638);
+      this.cabin.alarmLights[1].color.setHex(0xf26419);
+      this.cabin.alarmLights[0].intensity = 0.35 + blink * 1.15;
+      this.cabin.alarmLights[1].intensity = 0.35 + (1 - blink) * 1.15;
+    } else if (isReverseG) {
+      this.cabin.lightStripMat.emissive.setHex(0xc084fc);
+      this.cabin.lightStripMat.emissiveIntensity = 1.05;
+      this.cabin.alarmLights[0].color.setHex(0xc084fc);
+      this.cabin.alarmLights[1].color.setHex(0xa855f7);
+      this.cabin.alarmLights[0].intensity = 0.95 + blink * 1.3;
+      this.cabin.alarmLights[1].intensity = 0.95 + (1 - blink) * 1.3;
+    } else if (this.activeChaos?.kind === 'overdrive') {
+      this.cabin.lightStripMat.emissive.setHex(0xfef08a);
+      this.cabin.lightStripMat.emissiveIntensity = 1.25;
       this.cabin.alarmLights[0].color.setHex(0xeab308);
       this.cabin.alarmLights[1].color.setHex(0x38bdf8);
       this.cabin.alarmLights[0].intensity = 0.8 + blink * 2.2;
       this.cabin.alarmLights[1].intensity = 0.8 + (1 - blink) * 2.2;
     } else if (this.activeChaos?.kind === 'zero-g') {
+      this.cabin.lightStripMat.emissive.setHex(0x7dd3fc);
+      this.cabin.lightStripMat.emissiveIntensity = 1.1;
       this.cabin.alarmLights[0].color.setHex(0x38bdf8);
       this.cabin.alarmLights[1].color.setHex(0x60a5fa);
       this.cabin.alarmLights[0].intensity = Math.max(0.75, maxAlert * 1.8);
       this.cabin.alarmLights[1].intensity = Math.max(0.75, maxAlert * 1.8);
     } else {
+      this.cabin.lightStripMat.emissive.setHex(0xfff1d6);
+      this.cabin.lightStripMat.emissiveIntensity = 0.85;
       this.cabin.alarmLights[0].color.setHex(0xf26419);
       this.cabin.alarmLights[1].color.setHex(0xd63638);
       this.cabin.alarmLights[0].intensity = maxAlert * (0.4 + blink * 2.1);
@@ -2132,22 +2690,67 @@ export class CabinaGameEngine {
     this.camera.quaternion.copy(_q1);
   }
 
+  private computeOffscreenFaults(): OffscreenFaultHint[] {
+    if (this.phase !== 'playing' || this.vrActive || this.cameraMode !== 'first-person') return [];
+    const results: OffscreenFaultHint[] = [];
+    this.camera.getWorldDirection(_v1);
+    _v1.y = 0;
+    if (_v1.lengthSq() < 0.0001) return results;
+    _v1.normalize();
+    // Horizontal right vector: forward × up(0,1,0)
+    _v2.set(-_v1.z, 0, _v1.x).normalize();
+
+    const camPos = this.camera.position;
+    for (const k of STATION_ORDER) {
+      if (!this.faults[k].active) continue;
+      _v3.subVectors(this.cabin.stations[k].focusPoint, camPos);
+      _v3.y = 0;
+      if (_v3.lengthSq() < 0.001) continue;
+      _v3.normalize();
+      const forwardDot = _v1.dot(_v3);
+      const rightDot = _v2.dot(_v3);
+      // Outside ~32° half-FOV horizontally -> show directional edge pointer
+      if (forwardDot < 0.85 || Math.abs(rightDot) > 0.52) {
+        results.push({
+          id: k,
+          side: rightDot >= 0 ? 'right' : 'left',
+          label: FAULT_COPY[this.language][k].shortLabel,
+        });
+      }
+    }
+    return results;
+  }
+
   private emitSnapshot(force: boolean): void {
     if (!force && this.elapsed - this.lastSnapshotEmit < 0.08) return;
     this.lastSnapshotEmit = this.elapsed;
 
+    const faultCopy = FAULT_COPY[this.language];
     const activeFaults: ActiveFaultSummary[] = STATION_ORDER.filter((k) => this.faults[k].active).map((k) => ({
       id: k,
-      label: FAULT_META[k].shortLabel,
+      label: faultCopy[k].shortLabel,
       actionHint:
         k === 'breaker' && this.faults[k].coverOpen
-          ? 'Baja la palanca naranja'
-          : FAULT_META[k].actionHint,
+          ? faultCopy[k].breakerStep2
+          : faultCopy[k].actionHint,
       severity: this.faults[k].severity,
       progress: this.faults[k].progress,
     }));
 
+    const propNamesEn: Record<string, string> = {
+      duct_tape: 'Industrial Tape',
+      spare_fuse: 'Spare Fuse',
+      coffee_mug: 'Zero-G Coffee Mug',
+      wrench: 'Orbital Wrench',
+    };
+    const holdingItem = this.desktopHeldProp
+      ? this.language === 'en'
+        ? (propNamesEn[this.desktopHeldProp.id] ?? this.desktopHeldProp.label)
+        : this.desktopHeldProp.label
+      : null;
+
     this.onSnapshot({
+      language: this.language,
       phase: this.phase,
       gameMode: this.gameMode,
       dailyCode: this.dailyInfo.code,
@@ -2167,13 +2770,18 @@ export class CabinaGameEngine {
       hudHidden: this.hudHidden,
       muted: this.sound.isMuted(),
       musicEnabled: this.sound.isMusicEnabled(),
-      holdingItem: this.desktopHeldProp?.label ?? null,
+      holdingItem,
+      hoverLabel: this.hoverLabel,
+      hoverAction: this.hoverAction,
       focusedStation: this.focusedStation,
       activeFaults,
+      offscreenFaults: this.computeOffscreenFaults(),
       activeChaos: this.activeChaos ? { ...this.activeChaos } : null,
       robotQuip: this.robotQuip ? { ...this.robotQuip } : null,
+      scorePopup: this.scorePopup ? { ...this.scorePopup } : null,
       coffeeSplash: this.coffeeSplash,
       coffeeSplashesThisRun: this.coffeeSplashesThisRun,
+      tutorialStep: this.tutorialStep,
       alertMessage: this.alertMessage,
       outcome: this.outcome,
       rank: this.rank,
@@ -2226,6 +2834,7 @@ export class CabinaGameEngine {
           this.grabDistance = Math.max(0.75, Math.min(2.1, hit.distance));
           this.lastHeldWorld.copy(prop.group.position);
           this.sound.playGrab();
+          this.onTutorialGrabProp();
           this.emitSnapshot(true);
           return;
         }
@@ -2262,10 +2871,13 @@ export class CabinaGameEngine {
 
     if (this.desktopHeldProp) {
       const p = this.desktopHeldProp;
-      // Check drop onto active station
       if (p.isFuse && this.faults.fuse.active) {
         if (p.group.position.distanceTo(this.cabin.stations.fuse.focusPoint) < 0.65) {
-          this.completeFault('fuse', 150, '¡Fusible encajado!');
+          this.completeFault(
+            'fuse',
+            150,
+            this.language === 'en' ? 'Fuse snapped in!' : '¡Fusible encajado!',
+          );
           this.resetPropHome(p);
           this.desktopHeldProp = null;
           this.emitSnapshot(true);
@@ -2408,6 +3020,8 @@ export class CabinaGameEngine {
     this.cabin.disposables.materials.forEach((m) => m.dispose());
     this.cabin.disposables.textures.forEach((t) => t.dispose());
     this.stickerTextures.forEach((t) => t.dispose());
+    this.controllerGeos.forEach((g) => g.dispose());
+    this.controllerMats.forEach((m) => m.dispose());
     this.bundledGeos.forEach((g) => g.dispose());
     this.bundledMats.forEach((m) => m.dispose());
     this.bundledTexs.forEach((t) => t.dispose());
@@ -2420,6 +3034,3 @@ export class CabinaGameEngine {
     }
   }
 }
-
-// Keep unused reference guard clean
-void _v3;

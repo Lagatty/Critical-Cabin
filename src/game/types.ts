@@ -1,5 +1,7 @@
 export type GamePhase = 'title' | 'playing' | 'paused' | 'ended';
 
+export type Language = 'es' | 'en';
+
 export type ShiftDuration = 60 | 75 | 90;
 
 export type GameModeKind = 'standard' | 'daily' | 'nightmare';
@@ -10,7 +12,7 @@ export type CameraMode = 'first-person' | 'spectator-cabin' | 'spectator-orbit';
 
 export type FaultKind = 'leak' | 'fuse' | 'valve' | 'breaker';
 
-export type ChaosEventKind = 'zero-g' | 'meteor' | 'overdrive';
+export type ChaosEventKind = 'zero-g' | 'meteor' | 'overdrive' | 'blackout' | 'reverse-g';
 
 export type EmployeeGrade = 'S+' | 'S' | 'A' | 'B' | 'C' | 'F';
 
@@ -35,6 +37,19 @@ export interface RobotQuip {
   id: number;
 }
 
+export interface ScorePopup {
+  id: number;
+  points: number;
+  label: string;
+  accent: string;
+}
+
+export interface OffscreenFaultHint {
+  id: FaultKind;
+  side: 'left' | 'right';
+  label: string;
+}
+
 export interface ActiveFaultSummary {
   id: FaultKind;
   label: string;
@@ -45,6 +60,7 @@ export interface ActiveFaultSummary {
 
 export interface GameSnapshot {
   phase: GamePhase;
+  language: Language;
   gameMode: GameModeKind;
   dailyCode: string;
   durationSec: ShiftDuration;
@@ -64,12 +80,17 @@ export interface GameSnapshot {
   muted: boolean;
   musicEnabled: boolean;
   holdingItem: string | null;
+  hoverLabel: string | null;
+  hoverAction: string | null;
   focusedStation: FaultKind | null;
   activeFaults: ActiveFaultSummary[];
+  offscreenFaults: OffscreenFaultHint[];
   activeChaos: ActiveChaosEvent | null;
   robotQuip: RobotQuip | null;
+  scorePopup: ScorePopup | null;
   coffeeSplash: number; // 0..1 intensity of espresso on visor
   coffeeSplashesThisRun: number;
+  tutorialStep: number; // 0 = off, 1..3 = active guided steps
   alertMessage: string | null;
   outcome: 'victory' | 'collapse' | null;
   rank: EmployeeRank | null;
@@ -94,16 +115,20 @@ export interface RankingEntry {
 export interface UnlockableSticker {
   id: string;
   name: string;
+  nameEn: string;
   shortText: string;
   accentHex: string;
   bgHex: string;
   requirementText: string;
+  requirementTextEn: string;
 }
 
 export interface PlayerProfile {
   totalRuns: number;
   totalRepairs: number;
   totalCoffeeSplashes: number;
+  blackoutRepairs: number;
+  wrenchBonks: number;
   bestScore: number;
   bestCombo: number;
   dailyStreak: number;
@@ -113,6 +138,7 @@ export interface PlayerProfile {
   unlockedStickers: string[];
   equippedStickers: string[];
   nightmareUnlocked: boolean;
+  tutorialCompleted: boolean;
   selectedTitleId: string;
 }
 
@@ -184,24 +210,41 @@ export const FAULT_META: Record<
 
 export const CHAOS_META: Record<
   ChaosEventKind,
-  { label: string; subtitle: string; color: string; duration: number }
+  { label: string; subtitle: string; color: string; duration: number; multiplier: number }
 > = {
   'zero-g': {
     label: 'Gravedad Cero Total',
     subtitle: '¡Todo flota! +50 % puntos por reparar',
     color: '#38BDF8',
     duration: 9.5,
+    multiplier: 1.5,
   },
   meteor: {
     label: 'Lluvia de Meteoritos',
     subtitle: '¡Sujétate! Impactos en el casco exterior',
     color: '#F26419',
     duration: 8.5,
+    multiplier: 1.25,
   },
   overdrive: {
     label: 'Sobrecarga ×2',
     subtitle: '¡Doble puntaje en todas las reparaciones!',
     color: '#EAB308',
     duration: 10,
+    multiplier: 2.0,
+  },
+  blackout: {
+    label: 'Apagón Total',
+    subtitle: '¡Linterna activa! +75 % puntos reparando a oscuras',
+    color: '#F87171',
+    duration: 9.5,
+    multiplier: 1.75,
+  },
+  'reverse-g': {
+    label: 'Gravedad Invertida',
+    subtitle: '¡Todo cae al techo! +60 % puntos por reparar',
+    color: '#C084FC',
+    duration: 9.0,
+    multiplier: 1.6,
   },
 };

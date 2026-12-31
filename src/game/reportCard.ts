@@ -1,5 +1,6 @@
+import { MODE_COPY } from './i18n';
 import { EMPLOYEE_TITLES, STICKER_CATALOG } from './progression';
-import type { EmployeeRank, GameModeKind, GameSnapshot, PlayerProfile } from './types';
+import type { EmployeeRank, GameSnapshot, PlayerProfile } from './types';
 
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
@@ -46,14 +47,23 @@ function wrapText(
   return curY;
 }
 
-const MODE_LABELS: Record<GameModeKind, string> = {
-  standard: 'TURNO ESTÁNDAR',
-  daily: 'RETO DIARIO',
-  nightmare: 'MODO PESADILLA',
-};
-
 export function buildChallengeShareText(snap: GameSnapshot, profile: PlayerProfile): string {
+  const isEn = snap.language === 'en';
   const rank = snap.rank;
+  const locale = isEn ? 'en-US' : 'es-ES';
+
+  if (isEn) {
+    const modeTag =
+      snap.gameMode === 'daily'
+        ? `Daily Run ${snap.dailyCode}`
+        : snap.gameMode === 'nightmare'
+          ? `Nightmare Mode (${snap.durationSec}s)`
+          : `${snap.durationSec}s Shift`;
+    const gradePart = rank ? `Rank ${rank.grade} (${rank.title})` : 'Shift Finished';
+    const streakPart = profile.dailyStreak > 1 ? ` · ${profile.dailyStreak}-day streak` : '';
+    return `CABINA CRÍTICA · ${modeTag} — ${snap.score.toLocaleString(locale)} pts · ${gradePart} · ${snap.repairs} repairs · Combo x${snap.maxCombo || 1}${streakPart}. Can you beat my shift?`;
+  }
+
   const modeTag =
     snap.gameMode === 'daily'
       ? `Reto Diario ${snap.dailyCode}`
@@ -62,10 +72,12 @@ export function buildChallengeShareText(snap: GameSnapshot, profile: PlayerProfi
         : `Turno ${snap.durationSec}s`;
   const gradePart = rank ? `Rango ${rank.grade} (${rank.title})` : 'Turno terminado';
   const streakPart = profile.dailyStreak > 1 ? ` · Racha ${profile.dailyStreak} días` : '';
-  return `CABINA CRÍTICA · ${modeTag} — ${snap.score.toLocaleString('es-ES')} pts · ${gradePart} · ${snap.repairs} reparaciones · Combo x${snap.maxCombo || 1}${streakPart}. ¿Puedes superar mi turno?`;
+  return `CABINA CRÍTICA · ${modeTag} — ${snap.score.toLocaleString(locale)} pts · ${gradePart} · ${snap.repairs} reparaciones · Combo x${snap.maxCombo || 1}${streakPart}. ¿Puedes superar mi turno?`;
 }
 
 export function downloadEmployeeReportCard(snap: GameSnapshot, profile: PlayerProfile): void {
+  const isEn = snap.language === 'en';
+  const locale = isEn ? 'en-US' : 'es-ES';
   const W = 1080;
   const H = 1350;
   const canvas = document.createElement('canvas');
@@ -76,12 +88,20 @@ export function downloadEmployeeReportCard(snap: GameSnapshot, profile: PlayerPr
 
   const rank: EmployeeRank = snap.rank ?? {
     grade: 'B',
-    title: 'Técnico Orbital',
-    verdict: 'La cabina sigue en órbita. Nadie sabe bien cómo.',
+    title: isEn ? 'Orbital Technician' : 'Técnico Orbital',
+    verdict: isEn
+      ? 'The cabin is still in orbit. Somehow.'
+      : 'La cabina sigue en órbita. Nadie sabe bien cómo.',
     accentColor: '#38BDF8',
   };
-  const chosenTitle =
-    EMPLOYEE_TITLES.find((t) => t.id === profile.selectedTitleId)?.label ?? 'Novato Orbital';
+  const titleObj = EMPLOYEE_TITLES.find((t) => t.id === profile.selectedTitleId);
+  const chosenTitle = titleObj
+    ? isEn
+      ? titleObj.labelEn
+      : titleObj.label
+    : isEn
+      ? 'Orbital Intern'
+      : 'Pasante Orbital';
 
   // Background deep retro orbital navy
   const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
@@ -138,21 +158,22 @@ export function downloadEmployeeReportCard(snap: GameSnapshot, profile: PlayerPr
   ctx.fillStyle = '#F26419';
   ctx.font = '700 26px "IBM Plex Mono", monospace';
   ctx.textAlign = 'left';
-  ctx.fillText('REPORTE DE EMPLEADO ORBITAL', 100, 142);
+  ctx.fillText(isEn ? 'ORBITAL EMPLOYEE REPORT' : 'REPORTE DE EMPLEADO ORBITAL', 100, 142);
 
   ctx.fillStyle = '#F4F2EC';
   ctx.font = '700 66px "Chakra Petch", sans-serif';
   ctx.fillText('CABINA CRÍTICA', 98, 212);
 
-  // Mode + Daily code tag (right aligned)
+  const modeBadge = MODE_COPY[snap.language][snap.gameMode].badge;
   const modeStr =
     snap.gameMode === 'daily'
-      ? `${MODE_LABELS.daily} · ${snap.dailyCode}`
-      : `${MODE_LABELS[snap.gameMode]} · ${snap.durationSec}S`;
+      ? `${modeBadge} · ${snap.dailyCode}`
+      : `${modeBadge} · ${snap.durationSec}S`;
   ctx.font = '700 22px "IBM Plex Mono", monospace';
   const modeW = ctx.measureText(modeStr).width + 36;
   drawRoundedRect(ctx, W - 100 - modeW, 118, modeW, 44, 10);
-  ctx.fillStyle = snap.gameMode === 'nightmare' ? '#D63638' : snap.gameMode === 'daily' ? '#2B6CB0' : '#2D3A47';
+  ctx.fillStyle =
+    snap.gameMode === 'nightmare' ? '#D63638' : snap.gameMode === 'daily' ? '#2B6CB0' : '#2D3A47';
   ctx.fill();
   ctx.fillStyle = '#F4F2EC';
   ctx.textAlign = 'center';
@@ -166,7 +187,7 @@ export function downloadEmployeeReportCard(snap: GameSnapshot, profile: PlayerPr
   ctx.lineTo(W - 98, 248);
   ctx.stroke();
 
-  // Rank stamp block + Score hero
+  // Rank stamp block
   drawRoundedRect(ctx, 98, 286, 250, 250, 24);
   ctx.fillStyle = '#121B24';
   ctx.fill();
@@ -177,7 +198,7 @@ export function downloadEmployeeReportCard(snap: GameSnapshot, profile: PlayerPr
   ctx.fillStyle = '#9AA7B4';
   ctx.font = '700 20px "IBM Plex Mono", monospace';
   ctx.textAlign = 'center';
-  ctx.fillText('EVALUACIÓN', 223, 330);
+  ctx.fillText(isEn ? 'RATING' : 'EVALUACIÓN', 223, 330);
 
   ctx.fillStyle = rank.accentColor;
   ctx.font = '700 132px "Chakra Petch", sans-serif';
@@ -185,17 +206,27 @@ export function downloadEmployeeReportCard(snap: GameSnapshot, profile: PlayerPr
 
   ctx.fillStyle = '#E7E5DF';
   ctx.font = '700 18px "IBM Plex Mono", monospace';
-  ctx.fillText(snap.outcome === 'victory' ? 'TURNO COMPLETADO' : 'CASCO PERDIDO', 223, 514);
+  ctx.fillText(
+    snap.outcome === 'victory'
+      ? isEn
+        ? 'SHIFT COMPLETE'
+        : 'TURNO COMPLETADO'
+      : isEn
+        ? 'HULL LOST'
+        : 'CASCO PERDIDO',
+    223,
+    514,
+  );
 
-  // Right of rank: Score, Rank Title, Equipped Title
+  // Score & Titles
   ctx.textAlign = 'left';
   ctx.fillStyle = '#9AA7B4';
   ctx.font = '600 22px "IBM Plex Mono", monospace';
-  ctx.fillText('PUNTAJE FINAL', 392, 326);
+  ctx.fillText(isEn ? 'FINAL SCORE' : 'PUNTAJE FINAL', 392, 326);
 
   ctx.fillStyle = '#F4F2EC';
   ctx.font = '700 88px "IBM Plex Mono", monospace';
-  ctx.fillText(`${snap.score.toLocaleString('es-ES')}`, 390, 412);
+  ctx.fillText(`${snap.score.toLocaleString(locale)}`, 390, 412);
 
   ctx.fillStyle = rank.accentColor;
   ctx.font = '700 34px "Chakra Petch", sans-serif';
@@ -203,7 +234,7 @@ export function downloadEmployeeReportCard(snap: GameSnapshot, profile: PlayerPr
 
   ctx.fillStyle = '#C9CED3';
   ctx.font = '600 24px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(`Cargo: ${chosenTitle}`, 392, 512);
+  ctx.fillText(`${isEn ? 'Role' : 'Cargo'}: ${chosenTitle}`, 392, 512);
 
   // Robot sarcastic verdict box
   drawRoundedRect(ctx, 98, 578, W - 196, 178, 18);
@@ -215,7 +246,7 @@ export function downloadEmployeeReportCard(snap: GameSnapshot, profile: PlayerPr
 
   ctx.fillStyle = '#F26419';
   ctx.font = '700 20px "IBM Plex Mono", monospace';
-  ctx.fillText('BOYA-BOT // DICTAMEN OFICIAL:', 132, 622);
+  ctx.fillText(isEn ? 'BOYA-BOT // OFFICIAL VERDICT:' : 'BOYA-BOT // DICTAMEN OFICIAL:', 132, 622);
 
   ctx.fillStyle = '#F4F2EC';
   ctx.font = '600 30px "Plus Jakarta Sans", sans-serif';
@@ -223,10 +254,14 @@ export function downloadEmployeeReportCard(snap: GameSnapshot, profile: PlayerPr
 
   // 4-metric telemetry grid
   const stats = [
-    { label: 'REPARACIONES', value: `${snap.repairs}`, color: '#F4F2EC' },
-    { label: 'COMBO MÁX.', value: `x${snap.maxCombo || 1}`, color: '#EAB308' },
-    { label: 'CASCO FINAL', value: `${Math.round(snap.integrity)}%`, color: snap.integrity > 50 ? '#16A34A' : '#F26419' },
-    { label: 'CAFÉ EN VISOR', value: `${snap.coffeeSplashesThisRun}`, color: '#D97706' },
+    { label: isEn ? 'REPAIRS' : 'REPARACIONES', value: `${snap.repairs}`, color: '#F4F2EC' },
+    { label: isEn ? 'MAX COMBO' : 'COMBO MÁX.', value: `x${snap.maxCombo || 1}`, color: '#EAB308' },
+    {
+      label: isEn ? 'FINAL HULL' : 'CASCO FINAL',
+      value: `${Math.round(snap.integrity)}%`,
+      color: snap.integrity > 50 ? '#16A34A' : '#F26419',
+    },
+    { label: isEn ? 'COFFEE HITS' : 'CAFÉ EN VISOR', value: `${snap.coffeeSplashesThisRun}`, color: '#D97706' },
   ];
   const cardW = (W - 196 - 48) / 4;
   stats.forEach((st, idx) => {
@@ -252,13 +287,13 @@ export function downloadEmployeeReportCard(snap: GameSnapshot, profile: PlayerPr
   ctx.textAlign = 'left';
   ctx.fillStyle = '#9AA7B4';
   ctx.font = '600 20px "IBM Plex Mono", monospace';
-  ctx.fillText('INSIGNIAS DE CABINA EQUIPADAS', 98, 1004);
+  ctx.fillText(isEn ? 'EQUIPPED COCKPIT STICKERS' : 'INSIGNIAS DE CABINA EQUIPADAS', 98, 1004);
 
   const equipped = STICKER_CATALOG.filter((s) => profile.equippedStickers.includes(s.id)).slice(0, 4);
   if (equipped.length === 0) {
     ctx.fillStyle = '#6B7B8C';
     ctx.font = '500 22px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('Sin stickers equipados todavía', 98, 1054);
+    ctx.fillText(isEn ? 'No stickers equipped yet' : 'Sin stickers equipados todavía', 98, 1054);
   } else {
     equipped.forEach((st, idx) => {
       const bx = 98 + idx * 224;
@@ -276,7 +311,8 @@ export function downloadEmployeeReportCard(snap: GameSnapshot, profile: PlayerPr
 
       ctx.fillStyle = '#E7E5DF';
       ctx.font = '500 15px "IBM Plex Mono", monospace';
-      ctx.fillText(st.name.slice(0, 18), bx + 104, 1094);
+      const label = isEn ? st.nameEn : st.name;
+      ctx.fillText(label.slice(0, 18), bx + 104, 1094);
     });
   }
 
@@ -293,8 +329,12 @@ export function downloadEmployeeReportCard(snap: GameSnapshot, profile: PlayerPr
   ctx.font = '700 24px "Chakra Petch", sans-serif';
   ctx.fillText(
     profile.dailyStreak > 0
-      ? `RACHA DIARIA: ${profile.dailyStreak} DÍA${profile.dailyStreak > 1 ? 'S' : ''}`
-      : 'SISTEMA DE REPARACIÓN ORBITAL VR / WEB',
+      ? isEn
+        ? `DAILY STREAK: ${profile.dailyStreak} DAY${profile.dailyStreak > 1 ? 'S' : ''}`
+        : `RACHA DIARIA: ${profile.dailyStreak} DÍA${profile.dailyStreak > 1 ? 'S' : ''}`
+      : isEn
+        ? 'ORBITAL REPAIR SYSTEM · VR / WEB'
+        : 'SISTEMA DE REPARACIÓN ORBITAL VR / WEB',
     98,
     1214,
   );
@@ -302,15 +342,14 @@ export function downloadEmployeeReportCard(snap: GameSnapshot, profile: PlayerPr
   ctx.textAlign = 'right';
   ctx.fillStyle = '#9AA7B4';
   ctx.font = '600 22px "IBM Plex Mono", monospace';
-  ctx.fillText(new Date().toLocaleDateString('es-ES'), W - 98, 1214);
+  ctx.fillText(new Date().toLocaleDateString(locale), W - 98, 1214);
 
-  // Trigger download
   canvas.toBlob((blob) => {
     if (!blob) return;
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `cabina-critica-reporte-${rank.grade.toLowerCase()}-${snap.score}.png`;
+    a.download = `cabina-critica-report-${rank.grade.toLowerCase()}-${snap.score}.png`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
